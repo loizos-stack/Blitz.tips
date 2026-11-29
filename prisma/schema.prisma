@@ -667,6 +667,16 @@ model Subscription {
   currentPeriodEnd  DateTime?
   cancelAtPeriodEnd Boolean            @default(false)
 
+  /// When the free trial ends, for a subscription that started on one. Null
+  /// once it converts, and null for one that never had a trial.
+  ///
+  /// A column rather than a TRIALING status, deliberately. Stripe's `trialing`
+  /// maps to ACTIVE here and every access check on the site reads
+  /// `status: "ACTIVE"` — adding a fifth enum value would have silently cut
+  /// off every trialing subscriber from the thing they are trialling. This
+  /// says "on trial" without touching what ACTIVE means.
+  trialEndsAt DateTime?
+
   /// Set when an admin GAVE this subscription rather than the customer buying
   /// it. A comped subscription is ACTIVE and carries full access, but nobody
   /// is billed for it — so counting it as revenue inflates every figure on the

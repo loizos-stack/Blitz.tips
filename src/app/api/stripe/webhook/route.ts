@@ -6,6 +6,7 @@ import { logActivity } from "@/lib/audit";
 import { notifyAdmins } from "@/lib/admin-alerts";
 import type { BillingInterval, BillingIntervalPass, HandicapperPlan, SubscriptionStatus } from "@prisma/client";
 import { priceCurrencyOf, splitCents, subscriptionIdFromInvoice } from "@/lib/platform-collect";
+import { formatDateTime } from "@/lib/date-format";
 
 const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET;
 
@@ -34,6 +35,13 @@ async function syncSubscription(subscription: Stripe.Subscription) {
 
   const periodEndUnix = subscription.items.data[0]?.current_period_end;
 
+  // Stripe clears trial_end once the trial converts, so this column tracks it
+  // rather than remembering a trial that has already become a paying month.
+  const trialEndsAt =
+    subscription.status === "trialing" && subscription.trial_end
+      ? new Date(subscription.trial_end * 1000)
+      : null;
+
   // Read before the write so the alert can tell a NEW subscription from the
   // stream of updates Stripe sends for the same one. Without this every
   // renewal, card update and cancellation would announce itself as a sale.
@@ -53,12 +61,14 @@ async function syncSubscription(subscription: Stripe.Subscription) {
       status: mapStatus(subscription.status),
       currentPeriodEnd: periodEndUnix ? new Date(periodEndUnix * 1000) : null,
       cancelAtPeriodEnd: subscription.cancel_at_period_end,
+      trialEndsAt,
     },
     update: {
       stripeSubscriptionId: subscription.id,
       status: mapStatus(subscription.status),
       currentPeriodEnd: periodEndUnix ? new Date(periodEndUnix * 1000) : null,
       cancelAtPeriodEnd: subscription.cancel_at_period_end,
+      trialEndsAt,
     },
   });
 
@@ -83,7 +93,13 @@ async function syncSubscription(subscription: Stripe.Subscription) {
     ]);
     await notifyAdmins({
       kind: "subscription.new",
-      title: `New subscription to @${handicapper?.handle ?? handicapperId}`,
+      // A trial says so in the title. It used to read "New subscription" and
+      // nothing else, so a free trial and a paid sale arrived on the Telegram
+      // channel looking identical — and a trial is the one you want to see
+      // coming, because it converts or lapses on a date.
+      title: trialEndsAt
+        ? `New TRIAL of @${handicapper?.handle ?? handicapperId}`
+        : `New subscription to @${handicapper?.handle ?? handicapperId}`,
       details: [
         ["Customer", subscriber?.email ?? subscriberId],
         ["Handicapper", `@${handicapper?.handle ?? handicapperId}`],
@@ -96,6 +112,9 @@ async function syncSubscription(subscription: Stripe.Subscription) {
             ] as [string, string][])
           : []),
         ["Paid with", "Stripe"],
+        ...(trialEndsAt
+          ? ([["Trial ends", `${formatDateTime(trialEndsAt)} UTC`]] as [string, string][])
+          : []),
         ...(before ? ([["Previously", before.status]] as [string, string][]) : []),
       ],
       path: "/admin/subscriptions",
@@ -112,6 +131,7 @@ async function syncHandicapperPlanSubscription(subscription: Stripe.Subscription
 
   const status = mapStatus(subscription.status);
   const periodEndUnix = subscription.items.data[0]?.current_period_end;
+
   // Mark the one-time free trial consumed the moment a trialing subscription
   // exists (or the checkout flagged one), so it can't be claimed twice.
   const trialConsumed =
