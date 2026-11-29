@@ -4,6 +4,7 @@ import { notifyPickSettled } from "@/lib/notifications";
 import { oddsApiKey } from "@/lib/odds-api";
 import { ESPN_PREFIX, getEspnFinals, isEspnSourced } from "@/lib/espn-odds";
 import { parseMatchupSides } from "@/lib/utils";
+import { mapWithConcurrency } from "@/lib/concurrency";
 import {
   getFinalPeriodScores,
   getPlayerStats,
@@ -23,30 +24,46 @@ const DAYS_FROM = 3;
 /** How many league score requests are in flight at once. See the fetch loop. */
 const SCORES_CONCURRENCY = 6;
 
+/** How many ESPN requests are in flight at once. Free endpoint, same courtesy. */
+const ESPN_CONCURRENCY = 6;
+
 /**
- * Runs `fn` over `items` with at most `limit` in flight, returning results in
- * the input's order.
+ * How long any one upstream request may take before it is abandoned.
  *
- * Promise.all would launch every request at once; a pool keeps a long list from
- * turning into a burst against a single upstream. Results stay index-aligned so
- * callers can rely on ordering even though completion order won't match.
+ * None of these fetches had a deadline, which is how a single unresponsive
+ * league took the whole sweep down on 2026-11-29: the route's own 60s cap
+ * fired first, so the function was killed and NOTHING was graded — not even
+ * the dozens of picks whose scores had already come back. A request that hangs
+ * should cost its own league's picks a run, not every pick's.
+ *
+ * Eight seconds is far outside normal: a healthy sweep finishes end to end in
+ * six to eleven. It only bites on a request that is already lost.
+ *
+ * In a route handler a signal costs nothing. Next's fetch memoization is what
+ * a signal opts out of, and memoization does not apply here — route handlers
+ * are not part of the component tree. The `next: { revalidate }` Data Cache on
+ * the ESPN helpers is a separate mechanism and is unaffected.
  */
-async function mapWithConcurrency<T, R>(
-  items: T[],
-  limit: number,
-  fn: (item: T) => Promise<R>
-): Promise<R[]> {
-  const results: R[] = new Array(items.length);
-  let cursor = 0;
-  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
-    // Each worker claims the next index until the list runs out. `cursor++` is
-    // atomic here because JS won't interleave it with another worker's read.
-    for (let i = cursor++; i < items.length; i = cursor++) {
-      results[i] = await fn(items[i]!);
-    }
-  });
-  await Promise.all(workers);
-  return results;
+const FETCH_TIMEOUT_MS = 8_000;
+
+/**
+ * The wall-clock budget for all upstream fetching, under the route's 60s cap.
+ *
+ * Per-request timeouts alone do not bound the total: forty leagues six at a
+ * time is seven waves, and seven waves of eight seconds is still over the cap.
+ * So the phases also share a deadline, and work not started by then is
+ * abandoned with an error on the report rather than started and killed.
+ *
+ * The point is that the sweep RETURNS. A 200 saying "three leagues timed out"
+ * grades everything else and tells you what it missed; a 504 grades nothing
+ * and tells you nothing. The sweep is idempotent, so whatever is missed is
+ * picked up by the next run.
+ */
+const FETCH_BUDGET_MS = 40_000;
+
+/** Request init shared by every upstream call in the sweep. */
+function withTimeout(init: RequestInit = {}): RequestInit {
+  return { ...init, signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) };
 }
 
 interface ScoreEntry {
@@ -330,6 +347,11 @@ export async function runAutoSettle(): Promise<AutoSettleReport> {
   const apiKey = oddsApiKey();
   const report: AutoSettleReport = { candidates: 0, settled: 0, skipped: 0, errors: [] };
 
+  // Shared by every fetch phase below. Set once, from the top of the run, so
+  // slow database reads count against it too.
+  const deadline = Date.now() + FETCH_BUDGET_MS;
+  const outOfTime = () => Date.now() > deadline;
+
   const cutoff = new Date(Date.now() - DAYS_FROM * 24 * 60 * 60 * 1000);
   const started = { lt: new Date(), gt: cutoff };
   const [picks, contestPicks] = await Promise.all([
@@ -381,8 +403,14 @@ export async function runAutoSettle(): Promise<AutoSettleReport> {
   const espnSports = [
     ...new Set(allPicks.filter((p) => isEspnSourced(p.oddsApiEventId)).map((p) => p.sport)),
   ];
-  for (const sport of espnSports) {
-    for (const [espnId, final] of await getEspnFinals(sport)) {
+  const espnFinals = await mapWithConcurrency(espnSports, ESPN_CONCURRENCY, async (sport) =>
+    outOfTime() ? null : getEspnFinals(sport)
+  );
+  espnSports.forEach((sport, i) => {
+    if (espnFinals[i] === null) report.errors.push(`ESPN finals skipped for ${sport}: out of time`);
+  });
+  for (const perSport of espnFinals) {
+    for (const [espnId, final] of perSport ?? []) {
       finals.set(`${ESPN_PREFIX}${espnId}`, {
         homeTeam: final.homeTeam,
         awayTeam: final.awayTeam,
@@ -441,10 +469,11 @@ export async function runAutoSettle(): Promise<AutoSettleReport> {
   // Errors are collected per key and appended in the original order afterwards,
   // so a parallel run still produces the same report a sequential one did.
   const errorsByKey = await mapWithConcurrency(sportKeys, SCORES_CONCURRENCY, async (sportKey) => {
+    if (outOfTime()) return `scores fetch skipped for ${sportKey}: out of time`;
     try {
       const res = await fetch(
         `${API_BASE}/sports/${sportKey}/scores/?apiKey=${apiKey}&daysFrom=${DAYS_FROM}`,
-        { cache: "no-store" }
+        withTimeout({ cache: "no-store" })
       );
       if (!res.ok) return `scores fetch failed for ${sportKey}: ${res.status}`;
       const data = (await res.json()) as ScoreEntry[];
@@ -480,14 +509,30 @@ export async function runAutoSettle(): Promise<AutoSettleReport> {
   const needsEspn = [...picks, ...contestPicks].filter(
     (p) => isPeriodMarket(p.marketKey) || isGradableProp(p.marketKey)
   );
+  //
+  // Pooled, like the league scores above. These two loops were sequential —
+  // one `await` per sport, then one `await` per game — which the odds feed's
+  // loop stopped being in August for exactly this reason. The box-score loop
+  // is the one that bites: it is a request per GAME carrying a prop, so its
+  // wall time grows with the slate, and on a busy night that is the difference
+  // between a sweep that finishes and one the route kills at sixty seconds.
+  const periodSports = [...new Set(needsEspn.map((p) => p.sport))];
   const periodScores = new Map<PickSport, Map<string, PeriodScores>>();
-  for (const sport of new Set(needsEspn.map((p) => p.sport))) {
-    periodScores.set(sport, await getFinalPeriodScores(sport));
-  }
+  const periodResults = await mapWithConcurrency(periodSports, ESPN_CONCURRENCY, async (sport) =>
+    outOfTime() ? null : getFinalPeriodScores(sport)
+  );
+  periodSports.forEach((sport, i) => {
+    const scores = periodResults[i];
+    if (scores) periodScores.set(sport, scores);
+    else report.errors.push(`period scores skipped for ${sport}: out of time`);
+  });
 
   // Box scores are one request per game, so fetch them only for games that
-  // actually have a gradable prop waiting, and only once each.
-  const boxScores = new Map<string, Map<string, StatLine>>();
+  // actually have a gradable prop waiting, and only once each. The ids are
+  // collected first so "once each" still holds once these run in parallel —
+  // the sequential loop deduplicated by checking the map it was filling, which
+  // a pool cannot do.
+  const boxScoreIds = new Map<string, PickSport>();
   for (const pick of needsEspn) {
     if (!isGradableProp(pick.marketKey)) continue;
     const final = finals.get(pick.oddsApiEventId!);
@@ -495,9 +540,20 @@ export async function runAutoSettle(): Promise<AutoSettleReport> {
     const espnEventId = periodScores
       .get(pick.sport)
       ?.get(livePairKey(final.awayTeam, final.homeTeam))?.eventId;
-    if (!espnEventId || boxScores.has(espnEventId)) continue;
-    boxScores.set(espnEventId, await getPlayerStats(pick.sport, espnEventId));
+    if (!espnEventId || boxScoreIds.has(espnEventId)) continue;
+    boxScoreIds.set(espnEventId, pick.sport);
   }
+
+  const boxScores = new Map<string, Map<string, StatLine>>();
+  const boxEntries = [...boxScoreIds];
+  const boxResults = await mapWithConcurrency(boxEntries, ESPN_CONCURRENCY, async ([id, sport]) =>
+    outOfTime() ? null : getPlayerStats(sport, id)
+  );
+  boxEntries.forEach(([id], i) => {
+    const stats = boxResults[i];
+    if (stats) boxScores.set(id, stats);
+    else report.errors.push(`box score skipped for event ${id}: out of time`);
+  });
 
 
   /**

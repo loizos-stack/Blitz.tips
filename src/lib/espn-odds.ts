@@ -2,6 +2,7 @@ import "server-only";
 import type { PickSport } from "@prisma/client";
 import { ESPN_PATH, ESPN_SCOREBOARD_BASE } from "@/lib/espn-scores";
 import type { MarketOption, UpcomingEvent } from "@/lib/odds-api";
+import { mapWithConcurrency } from "@/lib/concurrency";
 
 /**
  * A free board, for when the paid one isn't there.
@@ -426,13 +427,27 @@ export interface EspnFinal {
  * sourced from ESPN already carries the exact event id, so it needs no name
  * matching at all.
  */
+/** League slugs read in parallel. Free endpoint; six is courtesy, not a limit. */
+const FINALS_CONCURRENCY = 6;
+
+/** Per-slug deadline, matching the sweep's other upstream calls. */
+const FINALS_TIMEOUT_MS = 8_000;
+
 export async function getEspnFinals(sport: PickSport): Promise<Map<string, EspnFinal>> {
   const map = new Map<string, EspnFinal>();
   // Soccer fans out the same way the board does — a pick from the Eredivisie
   // is only gradable if the Eredivisie slug is among the ones read back.
-  for (const { path } of slugsFor(sport)) {
-    await collectFinals(path, map);
-  }
+  //
+  // Pooled, because that fan-out is not small: soccer carries dozens of league
+  // slugs and this walked them one at a time, so grading soccer cost dozens of
+  // serial round trips inside a sweep capped at sixty seconds. Each slug writes
+  // its own event ids into the shared map and nothing yields mid-write, so
+  // filling one map from the pool is safe.
+  await mapWithConcurrency(
+    slugsFor(sport).map((s) => s.path),
+    FINALS_CONCURRENCY,
+    (path) => collectFinals(path, map)
+  );
   return map;
 }
 
@@ -440,6 +455,10 @@ async function collectFinals(path: string, map: Map<string, EspnFinal>): Promise
   try {
     const res = await fetch(`${ESPN_SCOREBOARD_BASE}/${path}/scoreboard`, {
       next: { revalidate: 300 },
+      // Best-effort already — the catch below leaves the map as it found it —
+      // so a slug that hangs costs that league's picks a run rather than the
+      // whole auto-settle sweep, which is capped at 60s.
+      signal: AbortSignal.timeout(FINALS_TIMEOUT_MS),
     });
     if (!res.ok) return;
     const data = (await res.json()) as { events?: EspnScoreboardEvent[] };
