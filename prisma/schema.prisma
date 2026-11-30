@@ -322,6 +322,7 @@ model HandicapperProfile {
   planCompWarnedAt DateTime?
 
   picks         Pick[]
+  ipLogs        HandicapperIpLog[]
   subscriptions Subscription[] @relation("HandicapperSubscriptions")
   followers     Follow[]       @relation("HandicapperFollowers")
   reviews       Review[]
@@ -1164,6 +1165,37 @@ model ContestEntry {
 // Fraud signal log: the IP + device an entrant used when joining a contest and
 // each time they submitted a pick. Shared IPs / devices across entries are the
 // primary multi-account / collusion signal surfaced to admins.
+/**
+ * Where a handicapper was when they acted, for the monthly prize.
+ *
+ * The leaderboard pays cash — $250/$150/$100 a month to the three best settled
+ * records — and the cheapest way to rig a prize like that is not to handicap
+ * well. It is to run several accounts, post opposite sides from each, and
+ * collect with whichever one happens to be right. Nothing on the site could
+ * see that: ContestIpLog covers the supercapper contest only, so handicapper
+ * accounts, which are what the prize actually ranks, left no trace at all.
+ *
+ * A shared address is a SIGNAL, not a verdict. Two handicappers in one house,
+ * one office, or behind the same mobile carrier NAT are ordinary and innocent.
+ * This exists so a person can look, not so a rule can disqualify.
+ */
+model HandicapperIpLog {
+  id            String             @id @default(cuid())
+  handicapperId String
+  handicapper   HandicapperProfile @relation(fields: [handicapperId], references: [id], onDelete: Cascade)
+  /// Denormalised like ContestIpLog.userId: the account behind the profile,
+  /// kept here so a cluster still names a person after a profile is deleted.
+  userId    String
+  ip        String
+  userAgent String?
+  /// "profile.create" | "pick.create"
+  action    String
+  createdAt DateTime @default(now())
+
+  @@index([ip, createdAt])
+  @@index([handicapperId])
+}
+
 model ContestIpLog {
   id        String       @id @default(cuid())
   contestId String

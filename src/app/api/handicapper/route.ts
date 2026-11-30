@@ -5,6 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { ensureSubscriberPrices } from "@/lib/subscriber-pricing";
 import { becomeHandicapperSchema } from "@/lib/validations";
 import { logActivity } from "@/lib/audit";
+import { logHandicapperIp } from "@/lib/handicapper-ip";
 
 export async function POST(request: Request) {
   const session = await auth();
@@ -67,6 +68,10 @@ export async function POST(request: Request) {
     targetId: handicapper.id,
     detail: `@${handicapper.handle} became a handicapper`,
   });
+
+  // The first address this account was seen from. A multi-account farm shows
+  // up here before it has posted a single pick.
+  after(() => logHandicapperIp(request, handicapper.id, handicapper.userId, "profile.create"));
 
   after(() =>
     notifyAdmins({

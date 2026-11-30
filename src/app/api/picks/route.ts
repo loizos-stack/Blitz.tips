@@ -6,6 +6,7 @@ import { createPickSchema, createParlaySchema, firstValidationError } from "@/li
 import { isEmailVerified } from "@/lib/verification";
 import { logActivity } from "@/lib/audit";
 import { notifyNewPick } from "@/lib/notifications";
+import { logHandicapperIp } from "@/lib/handicapper-ip";
 import { combineParlayOdds } from "@/lib/odds";
 import type { BetType, PickSport } from "@prisma/client";
 
@@ -35,7 +36,7 @@ export async function POST(request: Request) {
 
   // Parlays carry a `legs` array; combined odds are computed server-side.
   if (body && Array.isArray(body.legs)) {
-    return createParlay(body, handicapper, session.user.email);
+    return createParlay(request, body, handicapper, session.user.email);
   }
 
   const parsed = createPickSchema.safeParse(body);
@@ -100,6 +101,10 @@ export async function POST(request: Request) {
     detail: `${pick.matchup} — ${pick.selection} @ ${pick.odds}`,
   });
 
+  // Where this was posted from, for the monthly-prize integrity view. After
+  // the response, and swallowed inside, so it can never cost someone a pick.
+  after(() => logHandicapperIp(request, handicapper.id, handicapper.userId, "pick.create"));
+
   // Notify the handicapper's followers and subscribers after the response.
   after(() =>
     notifyNewPick({
@@ -123,6 +128,7 @@ export async function POST(request: Request) {
 // Create a PARLAY pick: store each leg and set the parent Pick's odds to the
 // combined (multiplied) American odds.
 async function createParlay(
+  request: Request,
   body: unknown,
   handicapper: { id: string; userId: string; handle: string; displayName: string },
   actorEmail: string | null | undefined
@@ -185,6 +191,8 @@ async function createParlay(
     targetId: pick.id,
     detail: `${legs.length}-leg parlay @ ${combinedOdds}`,
   });
+
+  after(() => logHandicapperIp(request, handicapper.id, handicapper.userId, "pick.create"));
 
   after(() =>
     notifyNewPick({
