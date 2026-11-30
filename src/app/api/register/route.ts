@@ -5,6 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { registerSchema } from "@/lib/validations";
 import { sendVerificationCode } from "@/lib/verification";
 import { logActivity } from "@/lib/audit";
+import { logUserIp } from "@/lib/user-ip";
 import { rateLimit, clientIp, tooManyRequests } from "@/lib/rate-limit";
 import { cookies } from "next/headers";
 import { REFERRAL_COOKIE, resolveReferrer } from "@/lib/referrals";
@@ -80,6 +81,11 @@ export async function POST(request: Request) {
 
   // After the response, so an alert channel having a bad minute can't slow
   // down — or fail — somebody's signup.
+  // Where this account was opened from. A trial farm is a row of accounts
+  // registered minutes apart from one address, and nothing else on the site
+  // would show it.
+  after(() => logUserIp(request, user.id, "register"));
+
   after(() =>
     notifyAdmins({
       kind: "signup.subscriber",

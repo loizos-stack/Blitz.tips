@@ -1,4 +1,4 @@
-import { NextResponse } from "next/server";
+import { NextResponse, after } from "next/server";
 import { auth } from "@/auth";
 import { prisma } from "@/lib/prisma";
 import { stripe } from "@/lib/stripe";
@@ -12,6 +12,7 @@ import {
 } from "@/lib/subscriber-pricing";
 import { siteUrl } from "@/lib/site";
 import { isSubscriptionActive, LIVE_STRIPE_STATUSES } from "@/lib/subscription-status";
+import { logUserIp } from "@/lib/user-ip";
 import { collectsOnPlatform, platformCollectEnabled } from "@/lib/platform-collect";
 
 const appUrl = siteUrl();
@@ -184,6 +185,10 @@ export async function POST(request: Request) {
     success_url: `${appUrl}/handicappers/${handicapper.handle}?subscribed=1`,
     cancel_url: `${appUrl}/handicappers/${handicapper.handle}`,
   });
+
+  // Going to pay is the other moment worth placing an account at: a farm
+  // registers from one address and then checks out from it too.
+  after(() => logUserIp(request, session.user.id, "checkout.start"));
 
   return NextResponse.json({ url: checkoutSession.url });
 }

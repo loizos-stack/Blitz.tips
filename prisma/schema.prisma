@@ -112,6 +112,7 @@ model User {
 
   handicapper   HandicapperProfile?
   subscriptions Subscription[]      @relation("SubscriberSubscriptions")
+  ipLogs        UserIpLog[]
   reviews       Review[]            @relation("UserReviews")
   adminTabViews AdminTabView[]      @relation("AdminTabViews")
   follows       Follow[]            @relation("UserFollows")
@@ -678,6 +679,14 @@ model Subscription {
   /// says "on trial" without touching what ACTIVE means.
   trialEndsAt DateTime?
 
+  /// True once this subscription has ever been on a trial, and never unset.
+  ///
+  /// trialEndsAt answers "on trial right now" and is cleared the moment the
+  /// trial converts — which makes it useless for the question that matters
+  /// when someone is farming free trials across accounts: how many have you
+  /// taken? This is the durable half of the same fact.
+  hadTrial Boolean @default(false)
+
   /// Set when an admin GAVE this subscription rather than the customer buying
   /// it. A comped subscription is ACTIVE and carries full access, but nobody
   /// is billed for it — so counting it as revenue inflates every figure on the
@@ -1165,6 +1174,34 @@ model ContestEntry {
 // Fraud signal log: the IP + device an entrant used when joining a contest and
 // each time they submitted a pick. Shared IPs / devices across entries are the
 // primary multi-account / collusion signal surfaced to admins.
+/**
+ * Where an ACCOUNT was when it was opened, and when it went to pay.
+ *
+ * The sibling of HandicapperIpLog, for a different cheat. That one is about
+ * profiles competing for a cash prize; this is about accounts taking free
+ * trials. Nothing stops a person registering a fresh email, claiming another
+ * handicapper's trial, and repeating — subscriptionTrialDays is applied on
+ * every checkout and asks no questions — so the only way to see a farm is to
+ * notice that ten accounts were opened from one address.
+ *
+ * Same caveat as its sibling, and it matters more here because subscribers are
+ * numerous: a shared address is a signal, not a verdict. A family, a student
+ * house and a mobile carrier's NAT all look like this.
+ */
+model UserIpLog {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  ip        String
+  userAgent String?
+  /// "register" | "checkout.start"
+  action    String
+  createdAt DateTime @default(now())
+
+  @@index([ip, createdAt])
+  @@index([userId])
+}
+
 /**
  * Where a handicapper was when they acted, for the monthly prize.
  *

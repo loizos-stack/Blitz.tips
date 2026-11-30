@@ -80,6 +80,7 @@ async function syncSubscription(subscription: Stripe.Subscription) {
       currentPeriodEnd: periodEndUnix ? new Date(periodEndUnix * 1000) : null,
       cancelAtPeriodEnd: subscription.cancel_at_period_end,
       trialEndsAt,
+      hadTrial: Boolean(subscription.trial_start),
     },
     update: {
       stripeSubscriptionId: subscription.id,
@@ -87,6 +88,10 @@ async function syncSubscription(subscription: Stripe.Subscription) {
       currentPeriodEnd: periodEndUnix ? new Date(periodEndUnix * 1000) : null,
       cancelAtPeriodEnd: subscription.cancel_at_period_end,
       trialEndsAt,
+      // Set once and never unset — `trial_start` survives the trial
+      // converting, which is exactly why it, and not trialEndsAt, answers
+      // "has this account taken a free trial".
+      ...(subscription.trial_start ? { hadTrial: true } : {}),
     },
   });
 
