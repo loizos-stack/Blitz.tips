@@ -44,8 +44,9 @@ export function espnIdOf(value: string): string {
  *
  * ESPN gives each competition its own slug, so unlike every other sport this
  * fans out. The order mirrors SOCCER_LEAGUE_PRIORITY in odds-api.ts — the same
- * competitions ranked the same way — and is capped for the same reason: the
- * board shows a day's games, not a directory.
+ * competitions ranked the same way — so that when the board IS narrowed (see
+ * MAX_ESPN_SOCCER_LEAGUES) what survives is the top of the list rather than an
+ * arbitrary slice.
  *
  * Each entry carries the Odds API league key it corresponds to, so an ESPN
  * soccer event still resolves through soccerLeagueMeta() and gets the right
@@ -78,10 +79,29 @@ const ESPN_SOCCER_LEAGUES: { path: string; oddsKey: string }[] = [
  */
 const ESPN_BOARD_REVALIDATE_SECONDS = 600;
 
-/** How many soccer competitions the fallback fans out to. Free, but not instant. */
+/**
+ * How many soccer competitions the fallback fans out to.
+ *
+ * All of them, now. This used to default to ten, which meant the last six
+ * entries of the list above — the Championship, MLS, the Eredivisie, the
+ * Primeira Liga, the Super Lig and the Argentine Primera — were defined,
+ * carried their Odds API keys, and were never once fetched. A league you can
+ * read in the source and cannot bet on is the worst of both.
+ *
+ * The number that justified ten was the cost: sixteen slugs meant sixteen
+ * outbound fetches, in series, inside billed function time. They are pooled
+ * six at a time now, so sixteen is three waves rather than sixteen round
+ * trips, and the board is cached for ten minutes on top of that.
+ *
+ * Derived from the list rather than written down, so adding a league turns it
+ * ON. The env var stays as a way to NARROW the board — set it to 10 to get the
+ * old behaviour back without a deploy.
+ */
 const MAX_ESPN_SOCCER_LEAGUES = (() => {
   const raw = Number(process.env.MAX_ESPN_SOCCER_LEAGUES?.trim());
-  return Number.isInteger(raw) && raw >= 1 && raw <= ESPN_SOCCER_LEAGUES.length ? raw : 10;
+  return Number.isInteger(raw) && raw >= 1 && raw <= ESPN_SOCCER_LEAGUES.length
+    ? raw
+    : ESPN_SOCCER_LEAGUES.length;
 })();
 
 /** Sports this fallback covers — ESPN's single-slug sports, plus soccer. */
