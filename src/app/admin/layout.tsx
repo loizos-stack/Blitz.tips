@@ -16,6 +16,7 @@ import {
   Film,
   Settings,
   LifeBuoy,
+  Share2,
   MessagesSquare,
   Star,
   FileText,
@@ -58,6 +59,9 @@ const ICONS: Record<AdminPermission, React.ReactNode> = {
   ads: <Megaphone className="h-3.5 w-3.5" />,
   telegram: <SocialIcon platform="telegram" className="h-3.5 w-3.5" />,
   x: <SocialIcon platform="x" className="h-3.5 w-3.5" />,
+  // No brand glyph: this one tab covers two services, so Instagram's mark
+  // would name the wrong half of it.
+  meta: <Share2 className="h-3.5 w-3.5" />,
   media: <ImageIcon className="h-3.5 w-3.5" />,
   system: <Settings className="h-3.5 w-3.5" />,
   tickets: <LifeBuoy className="h-3.5 w-3.5" />,

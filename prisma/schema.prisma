@@ -1379,6 +1379,45 @@ model XAccount {
 }
 
 /**
+ * One publish to Facebook or Instagram, kept for the same reason XPost is:
+ * what went out, when, as whom, and whether it worked.
+ *
+ * One row per TARGET, not per compose. Posting the same copy to both is two
+ * calls to two different APIs that fail independently — Instagram rejecting an
+ * image while Facebook accepts the text is an ordinary outcome, and a single
+ * row could not record it honestly.
+ */
+model MetaPost {
+  id String @id @default(cuid())
+
+  /// "facebook" | "instagram"
+  target String
+
+  /// Page name or IG handle at send time, so history survives a rename.
+  account String
+
+  text String @db.Text
+
+  /// Attached file under public/marketing. Null for a text-only Facebook post;
+  /// never null for Instagram, which cannot post without media.
+  asset String?
+
+  /// Meta's id for the post — what you need to find or delete it later.
+  postId String?
+
+  ok    Boolean @default(false)
+  error String? @db.Text
+
+  /// Null for a manual post; otherwise what triggered it, matching XPost.
+  source      String?
+  sentById    String
+  sentByEmail String
+  createdAt   DateTime @default(now())
+
+  @@index([createdAt])
+}
+
+/**
  * Every post the panel has attempted, successful or not.
  * Deliberately shaped like TelegramBroadcast: a failed send is the row you most
  * want to see, so failures are kept rather than discarded.
