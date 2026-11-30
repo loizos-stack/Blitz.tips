@@ -11,10 +11,39 @@ import {
   type PackageInterval,
 } from "@/lib/subscriber-pricing";
 import { siteUrl } from "@/lib/site";
-import { isSubscriptionActive } from "@/lib/subscription-status";
+import { isSubscriptionActive, LIVE_STRIPE_STATUSES } from "@/lib/subscription-status";
 import { collectsOnPlatform, platformCollectEnabled } from "@/lib/platform-collect";
 
 const appUrl = siteUrl();
+
+/**
+ * A live Stripe subscription from this customer to this handicapper, if any.
+ *
+ * Matches on the handicapperId we write into subscription metadata at
+ * checkout, so it cannot confuse two different handicappers' subscriptions for
+ * the same customer — this customer may legitimately hold several.
+ *
+ * Returns null on any failure. The caller treats "don't know" as "allow",
+ * which is the right default for a shop.
+ */
+async function findLiveStripeSubscription(
+  customerId: string,
+  handicapperId: string
+): Promise<string | null> {
+  try {
+    const live: string[] = [];
+    for (const status of LIVE_STRIPE_STATUSES) {
+      const page = await stripe.subscriptions.list({ customer: customerId, status, limit: 100 });
+      for (const sub of page.data) {
+        if (sub.metadata?.handicapperId === handicapperId) live.push(sub.id);
+      }
+    }
+    return live[0] ?? null;
+  } catch (err) {
+    console.error("[checkout] duplicate check against Stripe failed:", err);
+    return null;
+  }
+}
 
 export async function POST(request: Request) {
   const session = await auth();
@@ -85,6 +114,27 @@ export async function POST(request: Request) {
 
   const user = await prisma.user.findUnique({ where: { id: session.user.id } });
   let customerId = user?.stripeCustomerId ?? undefined;
+
+  // Ask Stripe as well, because the check above reads our own mirror of it.
+  //
+  // That mirror is filled in by a webhook, asynchronously, so between paying
+  // and the webhook landing the row says "not subscribed" while Stripe says
+  // otherwise — and the row is keyed on (subscriber, handicapper), so a second
+  // subscription does not add a row, it OVERWRITES the first one's
+  // stripeSubscriptionId. The displaced subscription stays live and billing in
+  // Stripe and is invisible here. One customer reached two trials of the same
+  // handicapper six minutes apart that way, and the panel showed one.
+  //
+  // Stripe is the system of record for whether a subscription exists, so it
+  // gets the deciding vote. Bounded and best-effort: if this call fails the
+  // checkout still proceeds on the local answer, because refusing to sell on a
+  // Stripe hiccup is the worse failure.
+  if (customerId) {
+    const duplicate = await findLiveStripeSubscription(customerId, handicapperId);
+    if (duplicate) {
+      return NextResponse.json({ error: "You're already subscribed" }, { status: 409 });
+    }
+  }
 
   if (!customerId) {
     const customer = await stripe.customers.create({

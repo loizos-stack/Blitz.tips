@@ -28,6 +28,18 @@ const SCORES_CONCURRENCY = 6;
 const ESPN_CONCURRENCY = 6;
 
 /**
+ * How many picks are announced at once, and for how long in total.
+ *
+ * Each announcement is several database reads plus a push, Telegram and
+ * Discord send, and they used to run one pick at a time BETWEEN the grades.
+ * Six at a time, after every grade is committed, and abandoned at the budget:
+ * a dropped notification is recoverable and a dropped grade is not, so when
+ * there is not enough time for both, this is the half that gives way.
+ */
+const NOTIFY_CONCURRENCY = 6;
+const NOTIFY_BUDGET_MS = 12_000;
+
+/**
  * How long any one upstream request may take before it is abandoned.
  *
  * None of these fetches had a deadline, which is how a single unresponsive
@@ -330,6 +342,23 @@ export interface AutoSettleReport {
   errors: string[];
   /** Contest picks graded in the same sweep (they share the score lookups). */
   contest?: { candidates: number; settled: number; skipped: number };
+  /**
+   * Followers told about a graded pick, and how many were not.
+   *
+   * Notifications are the part this sweep is allowed to drop: a missed alert
+   * is recoverable, a missed GRADE is the public record being wrong.
+   */
+  notified?: number;
+  notifySkipped?: number;
+  /**
+   * Milliseconds per phase.
+   *
+   * Here because the run that prompted all of this timed out at sixty seconds
+   * having logged nothing at all, so there was no way to tell which phase had
+   * spent them — and the first guess at the answer was wrong. A report that
+   * says `fetch 3100, grade 240, notify 51000` ends that argument in one run.
+   */
+  ms?: { query: number; fetch: number; grade: number; notify: number; total: number };
 }
 
 /**
@@ -349,7 +378,8 @@ export async function runAutoSettle(): Promise<AutoSettleReport> {
 
   // Shared by every fetch phase below. Set once, from the top of the run, so
   // slow database reads count against it too.
-  const deadline = Date.now() + FETCH_BUDGET_MS;
+  const runStart = Date.now();
+  const deadline = runStart + FETCH_BUDGET_MS;
   const outOfTime = () => Date.now() > deadline;
 
   const cutoff = new Date(Date.now() - DAYS_FROM * 24 * 60 * 60 * 1000);
@@ -380,7 +410,12 @@ export async function runAutoSettle(): Promise<AutoSettleReport> {
   ]);
   report.candidates = picks.length;
   report.contest = { candidates: contestPicks.length, settled: 0, skipped: 0 };
-  if (picks.length === 0 && contestPicks.length === 0) return report;
+  const queryMs = Date.now() - runStart;
+  if (picks.length === 0 && contestPicks.length === 0) {
+    report.ms = { query: queryMs, fetch: 0, grade: 0, notify: 0, total: Date.now() - runStart };
+    return report;
+  }
+  const fetchStart = Date.now();
 
   // One scores request per distinct league (2 credits each with daysFrom), and
   // both pick types share the results — grading contest picks adds no extra
@@ -594,18 +629,86 @@ export async function runAutoSettle(): Promise<AutoSettleReport> {
     return pick.playerName ? null : gradePick(pick, score);
   }
 
+  // ----------------------------------------------------------------- grading
+  //
+  // Deciding is pure, so every result is worked out before anything is
+  // written, and the writes then go out GROUPED BY RESULT: one updateMany per
+  // distinct outcome, at most five, instead of one round trip per pick. The
+  // old loop did `prisma.pick.update` per pick and then awaited that pick's
+  // whole notification fan-out before looking at the next one, so a Sunday
+  // slate's grading time was (picks x round trip) + (picks x Telegram), in
+  // series, inside a function capped at sixty seconds. That is what was
+  // spending them.
+  //
+  // settledAt is one timestamp for the sweep rather than one per pick. They
+  // were all graded by the same run; a few milliseconds of drift between them
+  // never meant anything.
+  const settledAt = new Date();
+  const gradeStart = Date.now();
+
+  const graded: { pick: (typeof picks)[number]; result: PickResult }[] = [];
   for (const pick of picks) {
     const result = resolveResult(pick);
     if (!result) {
       report.skipped += 1;
       continue;
     }
-    await prisma.pick.update({
-      where: { id: pick.id },
-      data: { result, settledAt: new Date(), settledBy: "auto" },
+    graded.push({ pick, result });
+  }
+
+  const gradedContest: { id: string; result: PickResult }[] = [];
+  for (const pick of contestPicks) {
+    const result = resolveResult(pick);
+    if (!result) {
+      report.contest!.skipped += 1;
+      continue;
+    }
+    gradedContest.push({ id: pick.id, result });
+  }
+
+  const byResult = <T>(rows: T[], resultOf: (row: T) => PickResult, idOf: (row: T) => string) => {
+    const groups = new Map<PickResult, string[]>();
+    for (const row of rows) {
+      const key = resultOf(row);
+      const ids = groups.get(key);
+      if (ids) ids.push(idOf(row));
+      else groups.set(key, [idOf(row)]);
+    }
+    return groups;
+  };
+
+  for (const [result, ids] of byResult(graded, (g) => g.result, (g) => g.pick.id)) {
+    await prisma.pick.updateMany({
+      where: { id: { in: ids } },
+      data: { result, settledAt, settledBy: "auto" },
     });
-    // Tell the followers. Awaited so a serverless invocation can't be frozen
-    // mid-send, but best-effort inside, so a failed channel never stops grading.
+    report.settled += ids.length;
+  }
+
+  for (const [result, ids] of byResult(gradedContest, (g) => g.result, (g) => g.id)) {
+    await prisma.contestPick.updateMany({
+      where: { id: { in: ids } },
+      data: { result, settledAt, settledBy: "auto" },
+    });
+    report.contest!.settled += ids.length;
+  }
+
+  const gradeMs = Date.now() - gradeStart;
+
+  // ----------------------------------------------------------- notifications
+  //
+  // Only now, with every grade already committed. Each one reads the
+  // handicapper's followers and subscribers and then sends to push, Telegram
+  // and Discord — external calls that previously ran in series between grades,
+  // so a slow Telegram could cost a handicapper their graded record.
+  //
+  // Pooled, and stopped when the budget runs out. What is dropped is counted
+  // and reported rather than silently lost; the grades it would have announced
+  // are already on the record either way.
+  const notifyStart = Date.now();
+  const notifyDeadline = notifyStart + NOTIFY_BUDGET_MS;
+  const notifyOutcomes = await mapWithConcurrency(graded, NOTIFY_CONCURRENCY, async ({ pick, result }) => {
+    if (Date.now() > notifyDeadline) return false;
     await notifyPickSettled({
       id: pick.id,
       matchup: pick.matchup,
@@ -615,21 +718,22 @@ export async function runAutoSettle(): Promise<AutoSettleReport> {
       result,
       handicapper: pick.handicapper,
     });
-    report.settled += 1;
+    return true;
+  });
+  report.notified = notifyOutcomes.filter(Boolean).length;
+  report.notifySkipped = notifyOutcomes.length - report.notified;
+  if (report.notifySkipped > 0) {
+    report.errors.push(
+      `${report.notifySkipped} notification(s) skipped: out of time (grades are committed)`
+    );
   }
 
-  for (const pick of contestPicks) {
-    const result = resolveResult(pick);
-    if (!result) {
-      report.contest!.skipped += 1;
-      continue;
-    }
-    await prisma.contestPick.update({
-      where: { id: pick.id },
-      data: { result, settledAt: new Date(), settledBy: "auto" },
-    });
-    report.contest!.settled += 1;
-  }
-
+  report.ms = {
+    query: queryMs,
+    fetch: gradeStart - fetchStart,
+    grade: gradeMs,
+    notify: Date.now() - notifyStart,
+    total: Date.now() - runStart,
+  };
   return report;
 }

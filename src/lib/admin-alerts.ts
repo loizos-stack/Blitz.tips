@@ -19,6 +19,7 @@ export type AdminAlertKind =
   | "signup.subscriber"
   | "signup.handicapper"
   | "subscription.new"
+  | "subscription.duplicate"
   | "ticket.opened";
 
 export const ALERT_KINDS: {
@@ -44,6 +45,12 @@ export const ALERT_KINDS: {
     key: "subscription.new",
     label: "New subscription",
     description: "Someone buys a handicapper's package, by card or crypto",
+    channels: ["email", "telegram"],
+  },
+  {
+    key: "subscription.duplicate",
+    label: "Duplicate subscription",
+    description: "One customer ends up with two live Stripe subscriptions to the same handicapper",
     channels: ["email", "telegram"],
   },
   {

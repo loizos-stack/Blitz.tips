@@ -47,8 +47,26 @@ async function syncSubscription(subscription: Stripe.Subscription) {
   // renewal, card update and cancellation would announce itself as a sale.
   const before = await prisma.subscription.findUnique({
     where: { subscriberId_handicapperId: { subscriberId, handicapperId } },
-    select: { status: true },
+    select: { status: true, stripeSubscriptionId: true },
   });
+
+  // The row is keyed on (subscriber, handicapper) and the upsert below replaces
+  // its stripeSubscriptionId. So when a SECOND live Stripe subscription arrives
+  // for a pair we already hold, the first one is not merged and not closed — it
+  // is simply forgotten here while staying live and billing in Stripe.
+  //
+  // That is how one customer came to hold two trials of the same handicapper
+  // with the panel showing one, and nobody would have known until two debits
+  // left the same account on the same day. Checkout now asks Stripe before
+  // selling, which should stop it happening at all; this is the net under it,
+  // because a silent one is the version that costs a refund and an apology.
+  //
+  // It says so rather than acting: cancelling someone's live subscription from
+  // inside a webhook, on an inference, is not a thing to do unattended.
+  const displaced =
+    before?.stripeSubscriptionId && before.stripeSubscriptionId !== subscription.id
+      ? before.stripeSubscriptionId
+      : null;
 
   await prisma.subscription.upsert({
     where: { subscriberId_handicapperId: { subscriberId, handicapperId } },
@@ -71,6 +89,21 @@ async function syncSubscription(subscription: Stripe.Subscription) {
       trialEndsAt,
     },
   });
+
+  if (displaced && mapStatus(subscription.status) === "ACTIVE" && before?.status === "ACTIVE") {
+    await notifyAdmins({
+      kind: "subscription.duplicate",
+      title: `DUPLICATE subscription for @${handicapperId}`,
+      details: [
+        ["Subscriber", subscriberId],
+        ["Handicapper", handicapperId],
+        ["Now tracked", subscription.id],
+        ["Displaced (still live in Stripe)", displaced],
+        ["Action", "Cancel one in Stripe — both will bill otherwise"],
+      ],
+      path: "/admin/subscriptions",
+    });
+  }
 
   await logActivity({
     actorId: subscriberId,
