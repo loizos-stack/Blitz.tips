@@ -1,22 +1,11 @@
 import Link from "next/link";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
-import { formatOdds } from "@/lib/odds";
-import { AdminSelect, AdminButton } from "@/components/admin/admin-actions";
-import { PickCorrection } from "@/components/admin/pick-correction";
-import { LocalTime } from "@/components/local-time";
+import { AdminPickRow } from "@/components/admin/admin-pick-row";
 import { guardAdminPage } from "@/lib/permissions";
 import { cn } from "@/lib/utils";
 
 export const dynamic = "force-dynamic";
-
-const RESULT_OPTIONS = [
-  { value: "PENDING", label: "Pending" },
-  { value: "WIN", label: "Win" },
-  { value: "LOSS", label: "Loss" },
-  { value: "PUSH", label: "Push" },
-  { value: "VOID", label: "Void" },
-];
 
 const ROW_LIMIT = 150;
 
@@ -160,6 +149,7 @@ export default async function AdminPicksPage({
         <table className="w-full min-w-[68rem] text-sm">
           <thead>
             <tr className="border-b border-border text-left text-xs uppercase tracking-wide text-muted">
+              <th className="w-8 px-2 py-3" />
               <th className="px-4 py-3">Capper</th>
               <th className="px-4 py-3">Matchup</th>
               <th className="px-4 py-3">Selection</th>
@@ -169,67 +159,48 @@ export default async function AdminPicksPage({
               <th className="px-4 py-3">Posted</th>
               <th className="px-4 py-3">Event</th>
               <th className="px-4 py-3">Result</th>
-              <th className="px-4 py-3">Settled by</th>
+              <th className="whitespace-nowrap px-4 py-3">Settled by</th>
               <th className="px-4 py-3" />
             </tr>
           </thead>
           <tbody>
             {picks.map((p) => (
-              <tr key={p.id} className="border-b border-border last:border-b-0">
-                <td className="px-4 py-2.5 font-medium">@{p.handicapper.handle}</td>
-                <td className="max-w-44 truncate px-4 py-2.5 font-display">{p.matchup}</td>
-                <td className="max-w-44 truncate px-4 py-2.5 font-display text-muted">
-                  {p.selection}
-                </td>
-                {/* Where the pick came from. A board pick carries the event id
-                    the settler looks a score up by; a hand-typed one doesn't,
-                    and has to be graded from its wording. */}
-                <td className="px-4 py-2.5 text-xs">
-                  {p.oddsApiEventId ? (
+              <AdminPickRow
+                key={p.id}
+                settledBy={settledByLabel(p)}
+                source={
+                  /* Where the pick came from. A board pick carries the event id
+                     the settler looks a score up by; a hand-typed one doesn't,
+                     and has to be graded from its wording. */
+                  p.oddsApiEventId ? (
                     <span className="text-muted">Board</span>
                   ) : (
                     <span className="font-medium text-gold">By hand</span>
-                  )}
-                </td>
-                <td className="px-4 py-2.5 tabular-nums">{formatOdds(p.odds)}</td>
-                <td className="px-4 py-2.5 tabular-nums">{p.units}u</td>
-                <td className="whitespace-nowrap px-4 py-2.5 text-muted">
-                  <LocalTime iso={p.createdAt.toISOString()} />
-                </td>
-                <td className="whitespace-nowrap px-4 py-2.5 text-muted">
-                  <LocalTime iso={p.eventStartsAt.toISOString()} />
-                </td>
-                <td className="px-4 py-2.5">
-                  <AdminSelect
-                    endpoint={`/api/admin/picks/${p.id}`}
-                    field="result"
-                    value={p.result}
-                    options={RESULT_OPTIONS}
-                  />
-                </td>
-                <td className="px-4 py-2.5 text-xs">{settledByLabel(p)}</td>
-                <td className="whitespace-nowrap px-4 py-2.5 text-right">
-                  <div className="flex justify-end gap-1.5">
-                    <PickCorrection
-                      id={p.id}
-                      matchup={p.matchup}
-                      selection={p.selection}
-                      playerName={p.playerName}
-                      linePoint={p.linePoint}
-                      odds={p.odds}
-                      units={p.units}
-                      result={p.result}
-                    />
-                    <AdminButton
-                      endpoint={`/api/admin/picks/${p.id}`}
-                      method="DELETE"
-                      label="Delete"
-                      tone="danger"
-                      confirmText="Delete this pick from the record? This cannot be undone."
-                    />
-                  </div>
-                </td>
-              </tr>
+                  )
+                }
+                pick={{
+                  id: p.id,
+                  handle: p.handicapper.handle,
+                  matchup: p.matchup,
+                  selection: p.selection,
+                  sport: p.sport,
+                  league: p.league,
+                  betType: p.betType,
+                  linePoint: p.linePoint,
+                  playerName: p.playerName,
+                  playerTeam: p.playerTeam,
+                  analysis: p.analysis,
+                  isPremium: p.isPremium,
+                  odds: p.odds,
+                  units: p.units,
+                  result: p.result,
+                  createdAt: p.createdAt.toISOString(),
+                  eventStartsAt: p.eventStartsAt.toISOString(),
+                  oddsApiEventId: p.oddsApiEventId,
+                  oddsApiSportKey: p.oddsApiSportKey,
+                  marketKey: p.marketKey,
+                }}
+              />
             ))}
           </tbody>
         </table>
