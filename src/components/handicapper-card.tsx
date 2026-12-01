@@ -1,6 +1,7 @@
 import Link from "next/link";
 import Image from "next/image";
-import { formatCents, SPORT_LABELS } from "@/lib/utils";
+import { SPORT_LABELS } from "@/lib/utils";
+import { Money } from "@/components/currency";
 import { formatStreak } from "@/lib/analytics";
 import { PlanBadge } from "@/components/plan-badge";
 import { Avatar } from "@/components/avatar";
@@ -141,14 +142,23 @@ export function HandicapperCard({ handicapper, rank }: { handicapper: Handicappe
         </div>
       )}
 
+      {/* Built as JSX rather than a joined string because each price is a
+          <Money/>, which converts to the visitor's currency at render. The
+          separators are interleaved by index so the dots still land between
+          prices when the weekly or annual tier is absent. */}
       <p className="text-sm font-bold text-foreground">
-        {[
-          handicapper.weeklyPriceCents != null && `${formatCents(handicapper.weeklyPriceCents, handicapper.priceCurrency)}/wk`,
-          `${formatCents(handicapper.monthlyPriceCents, handicapper.priceCurrency)}/mo`,
-          handicapper.annualPriceCents != null && `${formatCents(handicapper.annualPriceCents, handicapper.priceCurrency)}/yr`,
-        ]
-          .filter(Boolean)
-          .join(" · ")}
+        {(
+          [
+            handicapper.weeklyPriceCents != null && { cents: handicapper.weeklyPriceCents, suffix: "/wk" },
+            { cents: handicapper.monthlyPriceCents, suffix: "/mo" },
+            handicapper.annualPriceCents != null && { cents: handicapper.annualPriceCents, suffix: "/yr" },
+          ].filter(Boolean) as { cents: number; suffix: string }[]
+        ).map((tier, i) => (
+          <span key={tier.suffix}>
+            {i > 0 && " · "}
+            <Money cents={tier.cents} currency={handicapper.priceCurrency} suffix={tier.suffix} />
+          </span>
+        ))}
       </p>
 
       {/* Real, independent links (new tab) sitting above the stretched profile

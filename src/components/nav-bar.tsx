@@ -11,6 +11,7 @@ import { NotificationBell } from "@/components/notification-bell";
 import { SupercapperLogo } from "@/components/contest/supercapper-logo";
 import { supercapperVisible } from "@/lib/supercapper-visibility";
 import { useOddsFormat, useSetOddsFormat } from "@/components/odds-format";
+import { useAvailableCurrencies, useCurrency, useSetCurrency } from "@/components/currency";
 import { ODDS_FORMATS, ODDS_FORMAT_HINTS, ODDS_FORMAT_LABELS } from "@/lib/odds-format";
 
 // The menu is two products, not one flat list: the marketplace and the
@@ -73,6 +74,75 @@ function OddsFormatPicker() {
           </button>
         ))}
       </div>
+    </div>
+  );
+}
+
+/**
+ * Display-currency picker, sitting beside the odds format because it is the
+ * same kind of setting: chosen once, then forgotten.
+ *
+ * A native <select> rather than a list of buttons — there are over 150
+ * currencies, and a select gives type-to-search, keyboard support and the
+ * platform's own long-list handling for free. The three the site actually
+ * charges in are lifted to the top, since most visitors want one of those or
+ * their own, and their own is already selected.
+ *
+ * The drawer stays open on selection: prices behind it re-render immediately,
+ * so you can see the effect before committing.
+ */
+function CurrencyPicker() {
+  const { currency, available } = useCurrency();
+  const setCurrency = useSetCurrency();
+  const currencies = useAvailableCurrencies();
+
+  if (!available || currencies.length === 0) {
+    return (
+      <div className="mt-2 border-t border-white/10 pt-3">
+        <p className="px-2 pb-1 text-xs font-semibold uppercase tracking-wide text-white/50">Currency</p>
+        <p className="px-2 text-[11px] text-white/50">
+          Conversion is unavailable right now — prices are shown as they are charged.
+        </p>
+      </div>
+    );
+  }
+
+  const charged = currencies.filter((c) => c.code === "USD" || c.code === "EUR" || c.code === "GBP");
+  const rest = currencies.filter((c) => !["USD", "EUR", "GBP"].includes(c.code));
+
+  return (
+    <div className="mt-2 border-t border-white/10 pt-3">
+      <label
+        htmlFor="currency-picker"
+        className="block px-2 pb-2 text-xs font-semibold uppercase tracking-wide text-white/50"
+      >
+        Currency
+      </label>
+      <select
+        id="currency-picker"
+        value={currency}
+        onChange={(e) => setCurrency(e.target.value)}
+        className="w-full rounded-lg border border-white/15 bg-black/40 px-2 py-2 text-xs font-semibold text-white hover:border-white/35 focus:border-accent focus:outline-none"
+      >
+        <optgroup label="Charged in">
+          {charged.map((c) => (
+            <option key={c.code} value={c.code}>
+              {c.code} — {c.name}
+            </option>
+          ))}
+        </optgroup>
+        <optgroup label="All currencies">
+          {rest.map((c) => (
+            <option key={c.code} value={c.code}>
+              {c.code} — {c.name}
+            </option>
+          ))}
+        </optgroup>
+      </select>
+      <p className="px-2 pt-1.5 text-[10px] leading-snug text-white/40">
+        Converted prices are approximate. Payment is always taken in the currency the
+        handicapper prices in.
+      </p>
     </div>
   );
 }
@@ -280,6 +350,7 @@ export function NavBar() {
             </>
           )}
           <OddsFormatPicker />
+          <CurrencyPicker />
 
           <div className="mt-2 flex flex-col gap-2 border-t border-white/10 pt-3 md:hidden">
             {status === "authenticated" ? (

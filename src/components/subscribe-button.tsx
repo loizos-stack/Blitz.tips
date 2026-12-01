@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Check, Lock, Bitcoin, Banknote, Copy } from "lucide-react";
 import { formatCents, cn } from "@/lib/utils";
+import { Money, useCurrency } from "@/components/currency";
 
 type PackageInterval = "WEEKLY" | "MONTHLY" | "ANNUAL";
 
@@ -27,6 +28,26 @@ const INTERVAL_LABEL: Record<PackageInterval, string> = {
 };
 
 const PERKS = ["Every premium pick, the moment it drops", "Verified, unedited track record", "Cancel anytime"];
+
+/**
+ * Shown only when the visitor is browsing in a currency we do not charge in.
+ *
+ * The buttons above it carry the exact amount Stripe will take, not a
+ * converted one, because that figure has to match the bank statement. This
+ * says why the two numbers differ, and that the final rate is the card
+ * issuer's rather than ours — which is true and is the part people get caught
+ * out by.
+ */
+function ConversionNote({ currency }: { currency: "USD" | "EUR" | "GBP" }) {
+  const { currency: display } = useCurrency();
+  if (display === currency) return null;
+  return (
+    <p className="text-center text-[11px] leading-snug text-muted">
+      Prices above are converted to {display} as a guide. You are charged in {currency}; your
+      bank sets the final rate.
+    </p>
+  );
+}
 
 export function SubscribeButton({
   handicapperId,
@@ -211,8 +232,10 @@ export function SubscribeButton({
                     </span>
                   )}
                 </span>
+                {/* The comparison surface, so it converts. The buttons below
+                    deliberately do not — see the note under them. */}
                 <span className="text-sm font-bold tabular-nums">
-                  {formatCents(packages[i]!, currency)}
+                  <Money cents={packages[i]!} currency={currency} />
                   <span className="font-normal text-muted">{INTERVAL_SUFFIX[i]}</span>
                 </span>
               </button>
@@ -273,6 +296,8 @@ export function SubscribeButton({
                 you before it ends.
               </p>
             )}
+
+            <ConversionNote currency={currency} />
 
             {/* Paying the platform directly. Once a reference exists the
                 button is gone and only the instructions remain: the next

@@ -16,10 +16,14 @@ import { DeferredWidgets } from "@/components/deferred-widgets";
 import { SitePopups } from "@/components/site-popups";
 import { AnalyticsGate } from "@/components/analytics-gate";
 import { PageViewTracker } from "@/components/page-view-tracker";
-import { needsCookieConsent } from "@/lib/geo";
+import { needsCookieConsent, visitorCountry } from "@/lib/geo";
 import { cookies } from "next/headers";
 import { OddsFormatProvider } from "@/components/odds-format";
 import { ODDS_FORMAT_COOKIE, parseOddsFormat } from "@/lib/odds-format";
+import { CurrencyProvider } from "@/components/currency";
+import { CURRENCY_COOKIE, parseCurrency } from "@/lib/currency";
+import { currencyForCountry } from "@/lib/country-currency";
+import { getRates } from "@/lib/fx";
 
 // Space Grotesk is the single web font — body/UI text and the sportier headings
 // and wordmark. (Monospace bits use the system mono stack; see globals.css.)
@@ -100,7 +104,18 @@ export default async function RootLayout({
   // Seeds every price on the first paint. Reading a cookie opts the route into
   // dynamic rendering, which costs nothing new here — needsCookieConsent()
   // above already reads request headers.
-  const oddsFormat = parseOddsFormat((await cookies()).get(ODDS_FORMAT_COOKIE)?.value);
+  const jar = await cookies();
+  const oddsFormat = parseOddsFormat(jar.get(ODDS_FORMAT_COOKIE)?.value);
+
+  // Their own choice wins; otherwise the edge's country picks one for them.
+  // Rates are fetched through the Data Cache, so this is one upstream call
+  // every twelve hours across all traffic, not one per request.
+  const [chosen, rates] = await Promise.all([
+    parseCurrency(jar.get(CURRENCY_COOKIE)?.value) ??
+      visitorCountry().then((c) => currencyForCountry(c)),
+    getRates(),
+  ]);
+
   return (
     <html
       lang="en"
@@ -111,14 +126,16 @@ export default async function RootLayout({
         <WebSiteJsonLd />
         <Providers>
           <OddsFormatProvider initial={oddsFormat}>
-            <RegisterServiceWorker />
-            <AnnouncementBanner initialMessage={announcement} />
-            <NavBar />
-            <main className="flex-1">{children}</main>
-            <PaymentMethods />
-            <Footer />
-            <DeferredWidgets />
-            <SitePopups cookieConsentRequired={consentRequired} />
+            <CurrencyProvider initial={chosen} rates={rates?.rates ?? null}>
+              <RegisterServiceWorker />
+              <AnnouncementBanner initialMessage={announcement} />
+              <NavBar />
+              <main className="flex-1">{children}</main>
+              <PaymentMethods />
+              <Footer />
+              <DeferredWidgets />
+              <SitePopups cookieConsentRequired={consentRequired} />
+            </CurrencyProvider>
           </OddsFormatProvider>
         </Providers>
         {/* Cookieless and device-storage-free, so these sit outside the consent
