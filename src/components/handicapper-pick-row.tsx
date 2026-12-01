@@ -17,6 +17,7 @@ import {
   PickMatchup,
   GradingState,
 } from "@/components/pick-details";
+import { PickAnalysis } from "@/components/pick-analysis";
 import { SportIcon } from "@/components/sport-icon";
 import { isPickLocked, isGradableByHandicapper } from "@/lib/pick-visibility";
 import { pickShareInfo } from "@/lib/pick-share";
@@ -153,7 +154,7 @@ export function HandicapperPickRow({
         </PickDetailRow>
         {pick.analysis && (
           <PickDetailRow label="Analysis">
-            <span className="whitespace-pre-line text-muted">{pick.analysis}</span>
+            <PickAnalysis text={pick.analysis} />
           </PickDetailRow>
         )}
       </PickDetails>

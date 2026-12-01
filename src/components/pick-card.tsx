@@ -7,6 +7,7 @@ import {
   PickHeader,
   PickMatchup,
 } from "@/components/pick-details";
+import { PickAnalysis } from "@/components/pick-analysis";
 import { LocalTime } from "@/components/local-time";
 import type { Pick as PickModel, ParlayLeg } from "@prisma/client";
 import { ResultPill } from "@/components/result-pill";
@@ -283,7 +284,7 @@ export function PickCard({
           // against PickDetails' closing rule and drew two lines a few pixels
           // apart.
           <PickDetailRow label="Analysis">
-            <span className="whitespace-pre-line text-muted">{pick.analysis}</span>
+            <PickAnalysis text={pick.analysis} />
           </PickDetailRow>
         )}
       </PickDetails>
