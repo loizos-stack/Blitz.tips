@@ -1,22 +1,21 @@
 import { NextResponse } from "next/server";
 import { oneWinUrl } from "@/lib/onewin";
-import { sportsbookForVisitor } from "@/lib/sportsbooks";
 
 export const dynamic = "force-dynamic";
 
 /**
  * Outbound affiliate redirect to 1win.
  *
- * The geo rule is re-checked here rather than trusted from the UI, so a link
- * that was crawled, shared, or bookmarked can't outlive the gate — someone in a
- * market 1win doesn't serve gets sent home instead of to a book that won't take
- * them. Same guarantee the Stake route makes.
+ * Everything that leaves for 1win goes through here, so the partner id lives in
+ * one place, clicks are countable, and the destination can change without
+ * touching a call site — which matters because the affiliate host is a numbered
+ * mirror that rotates (see lib/onewin).
+ *
+ * There is no geo check. 1win is shown to every visitor; when that stops being
+ * true, the gate goes back in lib/sportsbooks and is re-checked here, so a
+ * crawled or bookmarked link cannot outlive it.
  */
 export async function GET(request: Request) {
-  if ((await sportsbookForVisitor()) !== "onewin") {
-    return NextResponse.redirect(new URL("/", request.url), 302);
-  }
-
   const params = new URL(request.url).searchParams;
   const sport = params.get("sport");
   const league = params.get("league");

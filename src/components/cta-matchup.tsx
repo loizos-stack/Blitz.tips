@@ -4,8 +4,8 @@ import type { PickSport } from "@prisma/client";
 /**
  * The two crests in a sportsbook CTA — "Bet on [crest] vs [crest] at [book]".
  *
- * Shared by both books so a visitor who gets 1win sees the same button a
- * visitor who gets Stake does.
+ * Kept separate from the CTA itself so the crest rendering is shared by every
+ * variant of the button rather than duplicated per layout.
  *
  * The sides arrive already ordered by the caller rather than as home/away,
  * because the board's order is per sport — soccer lists the home side first,
@@ -31,7 +31,7 @@ export function matchupLabel(m: CtaMatchup): string {
  * Crests only, no names: the button is small and two full club names would
  * wrap it onto three lines. The names are not lost — the whole link carries an
  * aria-label naming both teams and the book, so a screen reader hears
- * "Bet on Golden State Valkyries vs Atlanta Dream at Stake.com" rather than
+ * "Bet on Golden State Valkyries vs Atlanta Dream at 1win" rather than
  * "Bet on at", which is what logos alone would leave it with.
  */
 export function CtaMatchupLogos({ matchup }: { matchup: CtaMatchup }) {

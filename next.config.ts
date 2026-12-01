@@ -92,6 +92,17 @@ const nextConfig: NextConfig = {
   async redirects() {
     const onAdminHost = [{ type: "host" as const, value: "admin.blitz.tips" }];
     return [
+      // Stake.com is gone; 1win is the only book now. This catches the retired
+      // /api/go/stake endpoint, which was in the markup of every pick card for
+      // months and so is sitting in crawler indexes and browser histories. A
+      // 404 there is a dead affiliate click; this turns it into a live one.
+      // The query string (sport, league, event) is carried over automatically,
+      // so a deep link keeps its destination.
+      //
+      // Temporary (307) rather than permanent, for the same reason the admin
+      // rules below are: a 308 is cached by browsers close to forever, and this
+      // is a line we may well want to delete once the old links age out.
+      { source: "/api/go/stake", destination: "/api/go/onewin", permanent: false },
       // The bare host, kept separate so it lands on /admin in one hop rather
       // than on /admin/ and then bouncing again for the trailing slash.
       { source: "/", has: onAdminHost, destination: "https://blitz.tips/admin", permanent: false },
