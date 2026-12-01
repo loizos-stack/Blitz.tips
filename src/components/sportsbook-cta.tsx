@@ -48,6 +48,28 @@ function OneWinWordmark({ height, onDark }: { height: number; onDark?: boolean }
   );
 }
 
+/**
+ * The "BET" wordmark, drawn to sit beside 1win's: same monoline-with-round-caps
+ * construction, white fill, dark outline and drop shadow.
+ *
+ * A plain <img> rather than next/image because the asset is SVG, and next/image
+ * refuses SVG unless `images.dangerouslyAllowSVG` is turned on — which widens
+ * what the optimizer will serve for every remote source, a poor trade for one
+ * 1.2 KB file it could not usefully optimize anyway. Width follows the height
+ * via `w-auto`, so there is no ratio constant to keep in sync.
+ */
+function BetWordmark({ height, onDark }: { height: number; onDark?: boolean }) {
+  return (
+    // eslint-disable-next-line @next/next/no-img-element -- static SVG wordmark
+    <img
+      src={onDark ? "/bet-logo-white.svg" : "/bet-logo.svg"}
+      alt="Bet"
+      className="inline-block w-auto"
+      style={{ height }}
+    />
+  );
+}
+
 interface Props {
   /** From sportsbookForVisitor(). Null renders nothing at all. */
   book: Sportsbook | null;
@@ -87,8 +109,9 @@ export function SportsbookCta({ book, sport, league, event, matchup, variant = "
           className
         )}
       >
-        Bet on {matchup && <CtaMatchupLogos matchup={matchup} />}
-        {matchup && "at"} <OneWinWordmark height={24} onDark={onDark} />{" "}
+        <BetWordmark height={19} onDark={onDark} />
+        {matchup && <CtaMatchupLogos matchup={matchup} />}
+        on <OneWinWordmark height={24} onDark={onDark} />{" "}
         <ArrowUpRight className="h-3.5 w-3.5" />
       </a>
     );
@@ -104,7 +127,8 @@ export function SportsbookCta({ book, sport, league, event, matchup, variant = "
         className
       )}
     >
-      Bet on <OneWinWordmark height={20} onDark={onDark} /> <ArrowUpRight className="h-3.5 w-3.5" />
+      <BetWordmark height={16} onDark={onDark} /> on{" "}
+      <OneWinWordmark height={20} onDark={onDark} /> <ArrowUpRight className="h-3.5 w-3.5" />
     </a>
   );
 }

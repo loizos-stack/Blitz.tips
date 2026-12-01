@@ -11,6 +11,7 @@ import { LocalTime } from "@/components/local-time";
 import type { Pick as PickModel, ParlayLeg } from "@prisma/client";
 import { ResultPill } from "@/components/result-pill";
 import { SportsbookCta } from "@/components/sportsbook-cta";
+import type { CtaSide } from "@/components/cta-matchup";
 import type { Sportsbook } from "@/lib/sportsbooks";
 import { SportIcon } from "@/components/sport-icon";
 import { TeamLogo } from "@/components/team-logo";
@@ -109,6 +110,27 @@ export function PickCard({
    * moment a game starts looks broken rather than deliberate. Once there's a
    * result there is nothing left to place, so PENDING is the whole condition.
    */
+  // The two sides for the affiliate button's crests. Split from the matchup
+  // text rather than from the away/home fields because that text is already in
+  // the sport's display order, which is the order `startLogo`/`endLogo` follow
+  // — pairing the two from one source keeps a crest from landing under the
+  // wrong name.
+  //
+  // A parlay has no single matchup, and a pick whose crests both failed to
+  // resolve would show two placeholders either side of "vs", which reads worse
+  // than the plain button. Both fall back to "BET on 1win".
+  const matchupNames = isParlay ? [] : pick.matchup.split(/\s+(?:@|vs\.?|at)\s+/i).map((t) => t.trim());
+  const ctaMatchup =
+    matchupNames.length === 2 && (startLogo || endLogo)
+      ? {
+          sport: pick.sport,
+          sides: [
+            { name: matchupNames[0]!, logo: startLogo },
+            { name: matchupNames[1]!, logo: endLogo },
+          ] as [CtaSide, CtaSide],
+        }
+      : null;
+
   const betCta =
     book && pick.result === "PENDING" ? (
       <SportsbookCta
@@ -117,6 +139,7 @@ export function PickCard({
         sport={pick.sport}
         league={pick.oddsApiSportKey}
         event={pick.oddsApiEventId}
+        matchup={ctaMatchup}
       />
     ) : null;
 
