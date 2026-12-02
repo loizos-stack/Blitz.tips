@@ -94,11 +94,15 @@ function body({
   winners: RecordedAward[];
 }): string {
   const url = siteUrl();
+  // "and paid" is claimed only when every winner actually has a payment
+  // recorded. RecordedAward carries paidAt precisely because settling and
+  // paying are different events, and an email that announces money has been
+  // sent before it has is the kind of mistake a winner notices first.
   return [
     `<h1 style="margin:0 0 6px;font-size:22px;line-height:1.3;font-weight:700;color:${INK};">The ${escapeHtml(boardName)} leaderboard is live</h1>`,
     `<p style="margin:0 0 20px;font-size:15px;line-height:1.6;color:${BODY};">${
       winners.length
-        ? `${escapeHtml(prevName)} is settled and paid. The slate is clean, and there&rsquo;s <strong style="color:${INK};">${pool}</strong> on the table again &mdash; every pick settled from today counts towards it.`
+        ? `${escapeHtml(prevName)} is settled${winners.every((w) => w.paidAt) ? " and paid" : ""}. The slate is clean, and there&rsquo;s <strong style="color:${INK};">${pool}</strong> on the table again &mdash; every pick settled from today counts towards it.`
         : `There&rsquo;s <strong style="color:${INK};">${pool}</strong> on the table this month, and every pick settled from today counts towards it.`
     }</p>`,
     winners.length ? podium(prevName, winners, url) : "",
