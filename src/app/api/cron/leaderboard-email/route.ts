@@ -53,8 +53,13 @@ export async function GET(request: Request) {
   // Freeze last month before naming anyone. recordMonth refuses a month that
   // has not ended, so this cannot publish a result that is still moving, and
   // it is idempotent — a month already recorded stays as recorded.
+  //
+  // Skipped entirely on a dry run, because recordMonth WRITES. A dry run that
+  // froze a month's winners would be a preview with a permanent side effect,
+  // and the one thing someone checking their copy does not expect is to have
+  // published the result by looking at it.
   let recorded: { recorded: number; error?: string } | null = null;
-  if (isPrizeMonth(previous)) {
+  if (isPrizeMonth(previous) && !dryRun) {
     recorded = await recordMonth(previous);
   }
 
@@ -71,7 +76,11 @@ export async function GET(request: Request) {
       dryRun: true,
       board,
       previous,
-      recorded,
+      // Nothing was written. If the month is not frozen yet, `winners` is
+      // empty here and the real run is what records it — so an empty podium in
+      // a dry run means "not recorded yet", not "nobody qualified".
+      recordedAlready: winners.length > 0,
+      wouldRecord: isPrizeMonth(previous) && winners.length === 0,
       winners: winners.map((w) => ({ rank: w.rank, handle: w.handle, prizeCents: w.prizeCents })),
       subject,
       preheader,
@@ -103,6 +112,10 @@ export async function GET(request: Request) {
   return NextResponse.json({
     board,
     previous,
+    // What freezing the month did, so a run that could not record it (a month
+    // still open, a database error) says so rather than quietly mailing a
+    // board with no winners on it.
+    recorded,
     winners: winners.length,
     sent,
     failed,
