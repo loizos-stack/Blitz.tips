@@ -23,6 +23,10 @@
       "schedule": "17 3 * * *"
     },
     {
+      "path": "/api/cron/record-month",
+      "schedule": "41 5 * * *"
+    },
+    {
       "path": "/api/cron/leaderboard-email",
       "schedule": "23 18 2 * *"
     }

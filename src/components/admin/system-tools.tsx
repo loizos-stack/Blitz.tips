@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Gauge, Megaphone, CheckCheck } from "lucide-react";
+import { Gauge, Megaphone, CheckCheck, Trophy } from "lucide-react";
 
 export function OddsQuotaCard() {
   const [data, setData] = useState<{ remaining?: string | null; used?: string | null } | null>(null);
@@ -147,6 +147,83 @@ export function AutoSettleCard() {
         </button>
         {result && <span className="text-sm text-muted">{result}</span>}
       </div>
+    </div>
+  );
+}
+
+
+/**
+ * The monthly leaderboard email, run by hand.
+ *
+ * It sends itself on the 2nd of each month; this is for the first one, for a
+ * month the schedule missed, and for reading the copy against real winners
+ * before it goes out.
+ *
+ * Preview and send are separate buttons on purpose. The send freezes the
+ * month's winners and mails the whole list in one action, and neither of those
+ * is undoable — so the destructive one is never a click away from the safe one
+ * by accident, and it asks first.
+ */
+export function LeaderboardEmailCard() {
+  const [busy, setBusy] = useState<"idle" | "preview" | "send">("idle");
+  const [result, setResult] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  async function run(send: boolean) {
+    if (send && !confirm("Freeze last month's winners and email every subscriber? This cannot be undone.")) {
+      return;
+    }
+    setBusy(send ? "send" : "preview");
+    setResult(null);
+    setError(null);
+    const res = await fetch(`/api/cron/leaderboard-email${send ? "" : "?dryRun=1"}`);
+    const body = await res.json().catch(() => ({}));
+    setBusy("idle");
+    if (!res.ok) {
+      setError(body.error ?? "Run failed");
+      return;
+    }
+    setResult(
+      send
+        ? `Sent ${body.sent} · ${body.failed} failed · ${body.skipped} already had it · ${body.winners} winners named`
+        : `"${body.subject}" → ${body.wouldSend} of ${body.recipients} recipients` +
+            (body.recordedAlready
+              ? ""
+              : body.wouldRecord
+                ? ` — ${body.previous} is not recorded yet, so sending is what names the winners`
+                : "")
+    );
+  }
+
+  return (
+    <div className="card p-5">
+      <p className="flex items-center gap-2 font-semibold">
+        <Trophy className="h-4 w-4 text-gold" /> Monthly leaderboard email
+      </p>
+      <p className="mt-1 text-xs text-muted">
+        Last month&rsquo;s winners and the new board, to everyone who hasn&rsquo;t unsubscribed.
+        Sends itself on the 2nd of each month. Preview first &mdash; it writes nothing.
+      </p>
+      <div className="mt-3 flex flex-wrap items-center gap-3">
+        <button
+          type="button"
+          onClick={() => run(false)}
+          disabled={busy !== "idle"}
+          className="rounded-lg border border-border px-4 py-2 text-sm font-semibold hover:border-accent hover:text-accent disabled:opacity-60"
+        >
+          {busy === "preview" ? "Checking…" : "Preview"}
+        </button>
+        <button
+          type="button"
+          onClick={() => run(true)}
+          disabled={busy !== "idle"}
+          className="rounded-lg bg-accent px-4 py-2 text-sm font-semibold text-accent-foreground hover:opacity-90 disabled:opacity-60"
+        >
+          {busy === "send" ? "Sending…" : "Send now"}
+        </button>
+      </div>
+      {result && <p className="mt-2 text-sm text-muted">{result}</p>}
+      {error && <p className="mt-2 text-sm text-danger">{error}</p>}
     </div>
   );
 }

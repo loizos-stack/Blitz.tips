@@ -1,5 +1,10 @@
 import { getSetting } from "@/lib/settings";
-import { OddsQuotaCard, AnnouncementCard, AutoSettleCard } from "@/components/admin/system-tools";
+import {
+  OddsQuotaCard,
+  AnnouncementCard,
+  AutoSettleCard,
+  LeaderboardEmailCard,
+} from "@/components/admin/system-tools";
 import { IntegrationsCard } from "@/components/admin/integrations-card";
 import { SoccerFeedCard } from "@/components/admin/soccer-feed-card";
 import { guardAdminPage } from "@/lib/permissions";
@@ -14,6 +19,7 @@ export default async function AdminSystemPage() {
     <div className="grid gap-4 lg:grid-cols-2">
       <OddsQuotaCard />
       <AutoSettleCard />
+      <LeaderboardEmailCard />
       <div className="lg:col-span-2">
         <AnnouncementCard initial={announcement} />
       </div>
