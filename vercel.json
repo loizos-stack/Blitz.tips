@@ -21,6 +21,10 @@
     {
       "path": "/api/cron/backup",
       "schedule": "17 3 * * *"
+    },
+    {
+      "path": "/api/cron/leaderboard-email",
+      "schedule": "23 18 2 * *"
     }
   ]
 }
