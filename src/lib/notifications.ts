@@ -1,5 +1,6 @@
 import "server-only";
 import { prisma } from "@/lib/prisma";
+import { selectionText } from "@/lib/pick-text";
 import { sendEmail } from "@/lib/email";
 import { sendPush } from "@/lib/push";
 import { sendTelegram } from "@/lib/telegram";
@@ -19,6 +20,8 @@ interface NewPickInput {
   id: string;
   matchup: string;
   selection: string;
+  /** Set on player props; the text reads wrong without it. See lib/pick-text. */
+  playerName?: string | null;
   odds: number;
   isPremium: boolean;
   handicapper: { id: string; userId: string; handle: string; displayName: string };
@@ -41,6 +44,7 @@ export async function notifyNewPick(pick: NewPickInput): Promise<void> {
       id: pick.id,
       matchup: pick.matchup,
       selection: pick.selection,
+      playerName: pick.playerName,
       odds: pick.odds,
       isPremium: pick.isPremium,
       handicapper: {
@@ -80,7 +84,7 @@ export async function notifyNewPick(pick: NewPickInput): Promise<void> {
 
     const url = `/handicappers/${handicapper.handle}`;
     const title = `${handicapper.displayName} posted a new pick`;
-    const detail = `${pick.matchup} — ${pick.selection} (${formatOdds(pick.odds)})`;
+    const detail = `${pick.matchup} — ${selectionText(pick)} (${formatOdds(pick.odds)})`;
     const teaser = "New premium pick — subscribe to unlock.";
 
     const bodyFor = (userId: string) =>
@@ -162,6 +166,8 @@ export interface SettledPickInput {
   id: string;
   matchup: string;
   selection: string;
+  /** Set on player props; the text reads wrong without it. See lib/pick-text. */
+  playerName?: string | null;
   odds: number;
   units: number;
   /** Takes the full enum — PENDING and the no-action results return early. */
@@ -223,7 +229,7 @@ export async function notifyPickSettled(pick: SettledPickInput): Promise<void> {
     // can never disagree with the profile it links to.
     const delta = unitProfit(pick.odds, pick.units, pick.result);
     const url = `/handicappers/${handicapper.handle}`;
-    const title = `${handicapper.displayName} ${won ? "won" : "lost"} — ${pick.selection}`;
+    const title = `${handicapper.displayName} ${won ? "won" : "lost"} — ${selectionText(pick)}`;
     const body = `${pick.matchup} · ${delta > 0 ? "+" : ""}${delta.toFixed(2)}u`;
 
     await prisma.notification.createMany({

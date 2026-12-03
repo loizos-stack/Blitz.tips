@@ -111,6 +111,7 @@ export async function POST(request: Request) {
       id: pick.id,
       matchup: pick.matchup,
       selection: pick.selection,
+      playerName: pick.playerName,
       odds: pick.odds,
       isPremium: pick.isPremium,
       handicapper: {

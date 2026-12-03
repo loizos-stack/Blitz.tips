@@ -713,6 +713,7 @@ export async function runAutoSettle(): Promise<AutoSettleReport> {
       id: pick.id,
       matchup: pick.matchup,
       selection: pick.selection,
+      playerName: pick.playerName,
       odds: pick.odds,
       units: pick.units,
       result,

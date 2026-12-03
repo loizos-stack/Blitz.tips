@@ -1,5 +1,6 @@
 import "server-only";
 import { prisma } from "@/lib/prisma";
+import { selectionText } from "@/lib/pick-text";
 import { sendEmail } from "@/lib/email";
 import { formatOdds, unitProfit } from "@/lib/odds";
 import { siteUrl } from "@/lib/site";
@@ -118,7 +119,7 @@ export async function runSubscriberDigest(
       prisma.pick.findMany({
         where: { handicapperId: { in: handicapperIds }, createdAt: { gte: since } },
         select: {
-          id: true, matchup: true, selection: true, odds: true, isPremium: true,
+          id: true, matchup: true, selection: true, playerName: true, odds: true, isPremium: true,
           result: true, eventStartsAt: true, handicapperId: true,
           handicapper: { select: { handle: true, displayName: true } },
         },
@@ -132,7 +133,7 @@ export async function runSubscriberDigest(
           result: { in: ["WIN", "LOSS"] },
         },
         select: {
-          id: true, matchup: true, selection: true, odds: true, units: true, result: true,
+          id: true, matchup: true, selection: true, playerName: true, odds: true, units: true, result: true,
           handicapper: { select: { handle: true, displayName: true } },
         },
         orderBy: { settledAt: "desc" },
@@ -186,7 +187,7 @@ export function buildDigest(
     handle: p.handicapper.handle,
     text: isPickLocked(p, activeSubs.has(p.handicapperId))
       ? "Premium pick — subscribe to unlock"
-      : `${p.selection} (${formatOdds(p.odds)}) — ${p.matchup}`,
+      : `${selectionText(p)} (${formatOdds(p.odds)}) — ${p.matchup}`,
   }));
 
   const resultLines: DigestLine[] = settled.map((p) => {
@@ -194,7 +195,7 @@ export function buildDigest(
     return {
       handicapper: p.handicapper.displayName,
       handle: p.handicapper.handle,
-      text: `${p.result === "WIN" ? "✅" : "❌"} ${p.selection} — ${delta > 0 ? "+" : ""}${delta.toFixed(2)}u`,
+      text: `${p.result === "WIN" ? "✅" : "❌"} ${selectionText(p)} — ${delta > 0 ? "+" : ""}${delta.toFixed(2)}u`,
     };
   });
 

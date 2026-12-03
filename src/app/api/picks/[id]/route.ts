@@ -67,6 +67,7 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
     id: updated.id,
     matchup: updated.matchup,
     selection: updated.selection,
+    playerName: updated.playerName,
     odds: updated.odds,
     units: updated.units,
     result: updated.result,

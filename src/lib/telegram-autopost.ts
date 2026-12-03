@@ -1,5 +1,6 @@
 import "server-only";
 import { prisma } from "@/lib/prisma";
+import { selectionText } from "@/lib/pick-text";
 import { siteUrl } from "@/lib/site";
 import { getSetting } from "@/lib/settings";
 import { formatOdds } from "@/lib/odds";
@@ -42,6 +43,8 @@ export interface FreePickAnnouncement {
   id: string;
   matchup: string;
   selection: string;
+  /** Set on player props; the post reads wrong without it. See lib/pick-text. */
+  playerName?: string | null;
   odds: number;
   isPremium: boolean;
   handicapper: { userId: string; handle: string; displayName: string };
@@ -64,7 +67,7 @@ export async function announceFreePick(pick: FreePickAnnouncement): Promise<void
       `🆓 <b>New free tip</b> from ${escapeHtml(pick.handicapper.displayName)}`,
       "",
       escapeHtml(pick.matchup),
-      `<b>${escapeHtml(pick.selection)}</b> @ ${escapeHtml(formatOdds(pick.odds))}`,
+      `<b>${escapeHtml(selectionText(pick))}</b> @ ${escapeHtml(formatOdds(pick.odds))}`,
       "",
       `<a href="${profileUrl}">Full record and every pick →</a>`,
     ].join("\n");
