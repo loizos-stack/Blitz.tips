@@ -14,6 +14,8 @@ import { TeamLogo } from "@/components/team-logo";
 import { TeamCrest } from "@/components/team-crest";
 import { EventMarkets } from "@/components/event-markets";
 import type { MarketOption, UpcomingEvent } from "@/lib/odds-api";
+import { TeamSpellcheckDialog } from "@/components/team-spellcheck-dialog";
+import { useTeamSpellcheck } from "@/lib/use-team-spellcheck";
 import type { PickSport } from "@prisma/client";
 
 const sportKeys = Object.keys(SPORT_LABELS);
@@ -132,6 +134,11 @@ export function CreateParlayForm({
   // Manual leg inputs
   const [mAway, setMAway] = useState("");
   const [mHome, setMHome] = useState("");
+
+  // Same spell-check as the single-pick form. A parlay is the worse case for
+  // it, not the better one: one misspelled leg out of four takes the crest off
+  // that leg and leaves the rest looking right, so nobody notices.
+  const spellcheck = useTeamSpellcheck<"away" | "home">();
   const [mSelection, setMSelection] = useState("");
   const [mOdds, setMOdds] = useState("-110");
 
@@ -385,8 +392,8 @@ export function CreateParlayForm({
       {addMode === "manual" && (
         <div className="flex flex-col gap-2">
           <div className="grid grid-cols-2 gap-2">
-            <input value={mAway} onChange={(e) => setMAway(e.target.value)} placeholder={vsSport ? "Away team" : "Away team (e.g. Chiefs)"} list="parlay-team-suggestions" className={input} />
-            <input value={mHome} onChange={(e) => setMHome(e.target.value)} placeholder={vsSport ? "Home team" : "Home team (e.g. Bills)"} list="parlay-team-suggestions" className={input} />
+            <input value={mAway} onChange={(e) => setMAway(e.target.value)} onBlur={(e) => spellcheck.check(sport, "away", e.target.value)} placeholder={vsSport ? "Away team" : "Away team (e.g. Chiefs)"} list="parlay-team-suggestions" className={input} />
+            <input value={mHome} onChange={(e) => setMHome(e.target.value)} onBlur={(e) => spellcheck.check(sport, "home", e.target.value)} placeholder={vsSport ? "Home team" : "Home team (e.g. Bills)"} list="parlay-team-suggestions" className={input} />
           </div>
           {mAway.trim() && mHome.trim() && (
             <div className="flex items-center gap-1.5 text-[11px] text-muted">
@@ -408,6 +415,20 @@ export function CreateParlayForm({
               <option key={n} value={n} />
             ))}
           </datalist>
+
+          {spellcheck.prompt && (
+            <TeamSpellcheckDialog
+              sport={sport as PickSport}
+              typed={spellcheck.prompt.typed}
+              suggestion={spellcheck.prompt.suggestion}
+              onAccept={() =>
+                spellcheck.resolve(sport, true, (field, name) =>
+                  (field === "away" ? setMAway : setMHome)(name)
+                )
+              }
+              onDismiss={() => spellcheck.resolve(sport, false, () => {})}
+            />
+          )}
         </div>
       )}
 

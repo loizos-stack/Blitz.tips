@@ -4,6 +4,7 @@ import {
   AnnouncementCard,
   AutoSettleCard,
   LeaderboardEmailCard,
+  SyncTeamsCard,
 } from "@/components/admin/system-tools";
 import { IntegrationsCard } from "@/components/admin/integrations-card";
 import { SoccerFeedCard } from "@/components/admin/soccer-feed-card";
@@ -20,6 +21,7 @@ export default async function AdminSystemPage() {
       <OddsQuotaCard />
       <AutoSettleCard />
       <LeaderboardEmailCard />
+      <SyncTeamsCard />
       <div className="lg:col-span-2">
         <AnnouncementCard initial={announcement} />
       </div>

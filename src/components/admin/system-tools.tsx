@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Gauge, Megaphone, CheckCheck, Trophy } from "lucide-react";
+import { Gauge, Megaphone, CheckCheck, Trophy, SpellCheck } from "lucide-react";
 
 export function OddsQuotaCard() {
   const [data, setData] = useState<{ remaining?: string | null; used?: string | null } | null>(null);
@@ -224,6 +224,67 @@ export function LeaderboardEmailCard() {
       </div>
       {result && <p className="mt-2 text-sm text-muted">{result}</p>}
       {error && <p className="mt-2 text-sm text-danger">{error}</p>}
+    </div>
+  );
+}
+
+
+/**
+ * Fills the team directory that the posting forms spell-check against.
+ *
+ * Needed once, after deploy, and again when a new league starts showing up in
+ * picks. Until it has run the table is empty, and an empty table deliberately
+ * questions nothing — so the feature is silent rather than wrong.
+ */
+export function SyncTeamsCard() {
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<string | null>(null);
+
+  async function run() {
+    setBusy(true);
+    setResult(null);
+    const res = await fetch("/api/cron/sync-teams");
+    const body = await res.json().catch(() => ({}));
+    setBusy(false);
+    if (!res.ok) {
+      setResult(body.error ?? "Run failed");
+      return;
+    }
+    setResult(
+      `${body.fromStaticTables} from the league tables, ${body.fromBoard} from the board, ` +
+        `${body.pickSidesRecorded} of ${body.pickSidesSeen} team names on existing picks` +
+        (body.unresolved?.length
+          ? ` — ${body.unresolved.length} resolved nothing: ${body.unresolved.slice(0, 6).join(", ")}`
+          : "")
+    );
+  }
+
+  return (
+    <div className="card p-5">
+      <p className="flex items-center gap-2 font-semibold">
+        <SpellCheck className="h-4 w-4 text-accent" /> Team directory
+      </p>
+      <p className="mt-1 text-xs text-muted">
+        The list of real team names that a hand-typed matchup is checked against — a misspelling
+        gets a &ldquo;did you mean&hellip;?&rdquo; before the tip is posted. Built from the league
+        tables, the odds board, and the teams on existing picks whose crest resolves. Each new pick
+        adds its own teams, so this is for seeding it and for a new league.
+      </p>
+      <div className="mt-3 flex items-center gap-3">
+        <button
+          type="button"
+          onClick={run}
+          disabled={busy}
+          className="rounded-lg bg-accent px-4 py-2 text-sm font-semibold text-accent-foreground hover:opacity-90 disabled:opacity-60"
+        >
+          {busy ? "Building…" : "Rebuild directory"}
+        </button>
+        {result && <span className="text-sm text-muted">{result}</span>}
+      </div>
+      <p className="mt-2 text-[11px] text-muted">
+        Names that resolve nothing are the ones already live with no crest — worth a look, they are
+        usually the typos.
+      </p>
     </div>
   );
 }

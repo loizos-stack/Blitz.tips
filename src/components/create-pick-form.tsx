@@ -14,6 +14,8 @@ import { EventMarkets } from "@/components/event-markets";
 import { SoccerLeagueSections } from "@/components/soccer-league-sections";
 import type { MarketOption, UpcomingEvent } from "@/lib/odds-api";
 import { findBoardMatch } from "@/lib/board-match";
+import { TeamSpellcheckDialog } from "@/components/team-spellcheck-dialog";
+import { useTeamSpellcheck } from "@/lib/use-team-spellcheck";
 import type { PickSport } from "@prisma/client";
 
 const sportKeys = Object.keys(SPORT_LABELS);
@@ -72,6 +74,18 @@ export function CreatePickForm({
   const [eventStartsAt, setEventStartsAt] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+
+  // "Can't find X — did you mean Y?" on a hand-typed team, asked when the
+  // field is finished. That is the last moment the answer is cheap: once the
+  // pick is posted, a misspelling has already cost it its crest, its player
+  // photo, and the wording of every notification it went out in.
+  const spellcheck = useTeamSpellcheck<"away" | "home">();
+
+  function resolveSpellcheck(accept: boolean) {
+    spellcheck.resolve(sport, accept, (field, name) =>
+      (field === "away" ? setAwayTeam : setHomeTeam)(name)
+    );
+  }
 
   const loadFeed = useCallback(async (forSport: string) => {
     setFeed({ status: "loading" });
@@ -411,6 +425,7 @@ export function CreatePickForm({
                 required
                 value={awayTeam}
                 onChange={(e) => setAwayTeam(e.target.value)}
+                onBlur={(e) => spellcheck.check(sport, "away", e.target.value)}
                 placeholder={vsSport ? "Away team" : "Away team (e.g. Chiefs)"}
                 list="team-suggestions"
                 className="w-full rounded-lg border border-border bg-surface-raised px-3 py-2 text-sm outline-none focus:border-accent"
@@ -419,6 +434,7 @@ export function CreatePickForm({
                 required
                 value={homeTeam}
                 onChange={(e) => setHomeTeam(e.target.value)}
+                onBlur={(e) => spellcheck.check(sport, "home", e.target.value)}
                 placeholder={vsSport ? "Home team" : "Home team (e.g. Bills)"}
                 list="team-suggestions"
                 className="w-full rounded-lg border border-border bg-surface-raised px-3 py-2 text-sm outline-none focus:border-accent"
@@ -627,6 +643,16 @@ export function CreatePickForm({
           {loading ? "Posting…" : "Post tip"}
         </button>
       </div>
+
+      {spellcheck.prompt && (
+        <TeamSpellcheckDialog
+          sport={sport as PickSport}
+          typed={spellcheck.prompt.typed}
+          suggestion={spellcheck.prompt.suggestion}
+          onAccept={() => resolveSpellcheck(true)}
+          onDismiss={() => resolveSpellcheck(false)}
+        />
+      )}
     </form>
   );
 }

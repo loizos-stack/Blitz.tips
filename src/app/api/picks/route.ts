@@ -7,6 +7,7 @@ import { isEmailVerified } from "@/lib/verification";
 import { logActivity } from "@/lib/audit";
 import { notifyNewPick } from "@/lib/notifications";
 import { logHandicapperIp } from "@/lib/handicapper-ip";
+import { rememberMatchupTeams } from "@/lib/teams";
 import { combineParlayOdds } from "@/lib/odds";
 import type { BetType, PickSport } from "@prisma/client";
 
@@ -104,6 +105,12 @@ export async function POST(request: Request) {
   // Where this was posted from, for the monthly-prize integrity view. After
   // the response, and swallowed inside, so it can never cost someone a pick.
   after(() => logHandicapperIp(request, handicapper.id, handicapper.userId, "pick.create"));
+
+  // Teach the team directory the names on this matchup, so the next person to
+  // type one gets spell-checked against it. Only sides that actually resolve a
+  // crest are kept, which is what stops a typo being learned and then offered
+  // back as the correction for itself.
+  after(() => rememberMatchupTeams(pick.sport, pick.matchup));
 
   // Notify the handicapper's followers and subscribers after the response.
   after(() =>

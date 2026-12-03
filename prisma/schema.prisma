@@ -1904,3 +1904,53 @@ model Player {
   /// declining to guess.
   @@index([sport, normalizedName])
 }
+
+/// A team name the site recognises, for "did you mean…?" on a hand-typed pick.
+///
+/// A manual pick's matchup is free text, and a misspelling is silent: the crest
+/// never resolves, the player photo never resolves, and the pick goes out —
+/// into emails, Telegram and the card — naming a club that does not exist.
+/// "Maccai Tel Aviv" went out that way. Nothing in the pipeline objected,
+/// because nothing in the pipeline had a list of real names to object with.
+///
+/// This is that list. The membership rule is what makes it trustworthy: a name
+/// is only written here once something has actually matched it — a static ESPN
+/// table, a fixture on the odds board, or a crest that genuinely resolved. A
+/// typo resolves nothing, so a typo can never get in and can never be offered
+/// back as a correction.
+///
+/// Not a replacement for the board. A pick posted off the board needs no
+/// spell-check; this exists for the manual path, which is the only one that
+/// can spell a team wrong.
+model Team {
+  id String @id @default(cuid())
+
+  sport PickSport
+
+  /// As the source spells it — what a correction actually inserts.
+  name String
+
+  /// Lowercased, unaccented, punctuation-free. See normalizeTeam in
+  /// lib/board-match.ts, which is the same function the board matcher uses:
+  /// one spelling rule for both, or they disagree on what a name even is.
+  normalizedName String
+
+  /// Where the name came from, for debugging a bad suggestion: "espn" (static
+  /// table), "board" (odds feed), "crest" (resolved from a posted pick).
+  source String
+
+  /// The crest, when the source had one. Shown beside the suggestion so the
+  /// handicapper confirms against a badge rather than against a string.
+  logoUrl String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  /// One row per name per sport. The same club in two sports is two rows,
+  /// which is right — the crest and the league differ.
+  @@unique([sport, normalizedName])
+  /// The lookup: every candidate for one sport, scored in memory. A league is
+  /// hundreds of names, not millions, so scanning beats making Postgres do
+  /// fuzzy matching.
+  @@index([sport])
+}

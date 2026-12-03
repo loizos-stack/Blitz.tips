@@ -1,0 +1,209 @@
+import "server-only";
+import { prisma } from "@/lib/prisma";
+import { normalizeTeam } from "@/lib/board-match";
+import { getTeamNames, getTeamLogoUrl } from "@/lib/team-logos";
+import { resolveTeamLogo } from "@/lib/sportsdb";
+import { parseMatchupSides } from "@/lib/utils";
+import type { KnownTeam } from "@/lib/team-suggest";
+import type { PickSport } from "@prisma/client";
+
+/**
+ * Keeping the Team table filled, and reading it back for "did you mean…?".
+ *
+ * The one rule this file exists to enforce: a name only gets in once something
+ * has genuinely matched it. A static ESPN table knows it, the odds board is
+ * showing a fixture with it, or a crest actually resolved for it. A typo
+ * resolves nothing, so a typo cannot get in — which is what makes it safe to
+ * offer a row back to a handicapper as a correction.
+ *
+ * The alternative, filling it from every matchup anyone has ever posted, would
+ * have put "Maccai Tel Aviv" in the table the moment it was first typed and
+ * then offered it as the fix for itself.
+ */
+
+export type TeamSource = "espn" | "board" | "crest";
+
+export interface TeamInput {
+  name: string;
+  logoUrl?: string | null;
+  source: TeamSource;
+}
+
+/**
+ * Write names into the table, keeping the first spelling seen.
+ *
+ * `update` deliberately only fills in a missing crest and never rewrites
+ * `name`. Two sources spell the same club differently — "Crvena Zvezda" and
+ * "Crvena zvezda" normalize alike — and letting the later writer win would
+ * make the suggested correction change depending on which job ran last.
+ */
+export async function recordTeams(sport: PickSport, entries: readonly TeamInput[]): Promise<number> {
+  let written = 0;
+
+  for (const entry of entries) {
+    const name = entry.name.trim();
+    const normalizedName = normalizeTeam(name);
+    if (!name || !normalizedName) continue;
+
+    await prisma.team.upsert({
+      where: { sport_normalizedName: { sport, normalizedName } },
+      create: { sport, name, normalizedName, source: entry.source, logoUrl: entry.logoUrl ?? null },
+      update: entry.logoUrl ? { logoUrl: entry.logoUrl } : {},
+    });
+    written++;
+  }
+
+  return written;
+}
+
+/** Every name the site knows for one sport, for the suggester to score. */
+export async function knownTeams(sport: PickSport): Promise<KnownTeam[]> {
+  return prisma.team.findMany({
+    where: { sport },
+    select: { name: true, normalizedName: true, logoUrl: true },
+    orderBy: { name: "asc" },
+  });
+}
+
+/**
+ * Record the two sides of a matchup that was just posted — but only the sides
+ * that resolve a crest.
+ *
+ * Called after a pick is written, so the table learns the leagues this site
+ * actually covers rather than the ones a static table happens to carry. The
+ * EuroLeague clubs are all here and in none of the ESPN tables.
+ *
+ * Never throws: a pick is already saved by the time this runs, and failing to
+ * learn a team name is not a reason to fail the request that posted it.
+ */
+export async function rememberMatchupTeams(sport: PickSport, matchup: string): Promise<void> {
+  try {
+    const sides = parseMatchupSides(matchup);
+    if (!sides) return;
+
+    const entries: TeamInput[] = [];
+    for (const name of [sides.awayTeam, sides.homeTeam]) {
+      if (!name.trim()) continue;
+      const logoUrl = await resolveTeamLogo(sport, name);
+      // No crest, no record. This is the gate that keeps typos out.
+      if (!logoUrl) continue;
+      entries.push({ name: name.trim(), logoUrl, source: "crest" });
+    }
+
+    await recordTeams(sport, entries);
+  } catch {
+    // Best-effort enrichment behind an already-successful write.
+  }
+}
+
+export interface TeamSyncReport {
+  /** Names taken from the static ESPN tables, which need no lookup. */
+  fromStaticTables: number;
+  /** Names taken from fixtures the odds board has already stored. */
+  fromBoard: number;
+  /** Distinct matchup sides read out of existing picks. */
+  pickSidesSeen: number;
+  /** Of those, the ones that resolved a crest and were recorded. */
+  pickSidesRecorded: number;
+  /** Sides that resolved nothing — the misspellings already in the data. */
+  unresolved: string[];
+}
+
+/**
+ * Fill the table from what the site already has.
+ *
+ * Run once to seed it, and again whenever a new league starts appearing in
+ * picks. Two sources:
+ *
+ *  1. The static ESPN tables — the five US leagues, free and instant.
+ *  2. The fixtures the odds poller has already stored, which is the board's
+ *     own spelling of every team with a game coming up.
+ *  3. Every distinct matchup side on an existing pick, kept only if it
+ *     resolves a crest.
+ *
+ * (3) is what makes the feature useful on day one: a handicapper's correct
+ * spellings are already in his own back catalogue, so the table knows
+ * "Maccabi Tel Aviv" before anyone types "Maccai".
+ *
+ * `unresolved` is returned rather than dropped — it is the list of team names
+ * already live on the site that resolve nothing, which is the same list as
+ * "picks showing no crest". Worth looking at.
+ */
+export async function syncTeams(limitSport?: PickSport): Promise<TeamSyncReport> {
+  const report: TeamSyncReport = {
+    fromStaticTables: 0,
+    fromBoard: 0,
+    pickSidesSeen: 0,
+    pickSidesRecorded: 0,
+    unresolved: [],
+  };
+
+  const picks = await prisma.pick.findMany({
+    where: limitSport ? { sport: limitSport } : {},
+    select: { sport: true, matchup: true },
+    distinct: ["sport", "matchup"],
+  });
+
+  const sports = new Set<PickSport>(picks.map((p) => p.sport));
+  if (limitSport) sports.add(limitSport);
+
+  // 1. The static tables, for whichever sports are in play. Their crests are
+  //    built from the name itself, so there is nothing to look up.
+  for (const sport of sports) {
+    const names = getTeamNames(sport);
+    if (names.length === 0) continue;
+    report.fromStaticTables += await recordTeams(
+      sport,
+      names.map((name) => ({ name, logoUrl: getTeamLogoUrl(sport, name), source: "espn" as const }))
+    );
+  }
+
+  // 2. The board's own fixtures. Already in the database, already spelled the
+  //    way the odds feed spells them — no network call for any of it.
+  const fixtures = await prisma.oddsFixture.findMany({
+    where: limitSport ? { sport: limitSport } : {},
+    select: { sport: true, matchup: true },
+    distinct: ["sport", "matchup"],
+  });
+  const fromBoard = new Set<string>();
+  for (const fixture of fixtures) {
+    const sides = parseMatchupSides(fixture.matchup);
+    if (!sides) continue;
+    for (const name of [sides.awayTeam, sides.homeTeam]) {
+      const trimmed = name.trim();
+      const key = `${fixture.sport}:${normalizeTeam(trimmed)}`;
+      if (!trimmed || fromBoard.has(key)) continue;
+      fromBoard.add(key);
+      report.fromBoard += await recordTeams(fixture.sport, [{ name: trimmed, source: "board" }]);
+    }
+  }
+
+  // 3. The sides of every distinct matchup, deduped so a club posted thirty
+  //    times costs one lookup. Runs over board names too rather than skipping
+  //    them: the board gives a spelling but no crest, and a row without one
+  //    shows the suggestion as bare text.
+  const seen = new Set<string>();
+  for (const pick of picks) {
+    const sides = parseMatchupSides(pick.matchup);
+    if (!sides) continue;
+
+    for (const name of [sides.awayTeam, sides.homeTeam]) {
+      const trimmed = name.trim();
+      const key = `${pick.sport}:${normalizeTeam(trimmed)}`;
+      if (!trimmed || seen.has(key)) continue;
+      seen.add(key);
+      report.pickSidesSeen++;
+
+      const logoUrl = await resolveTeamLogo(pick.sport, trimmed);
+      if (!logoUrl) {
+        report.unresolved.push(`${pick.sport}: ${trimmed}`);
+        continue;
+      }
+      report.pickSidesRecorded += await recordTeams(pick.sport, [
+        { name: trimmed, logoUrl, source: "crest" },
+      ]);
+    }
+  }
+
+  return report;
+}
