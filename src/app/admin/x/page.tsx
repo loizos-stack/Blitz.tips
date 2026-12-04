@@ -5,6 +5,8 @@ import { guardAdminPage } from "@/lib/permissions";
 import { getConnectedAccount, xConfigured } from "@/lib/x-api";
 import { autoSendEnabled } from "@/lib/x-rotation";
 import { XManager } from "@/components/admin/x-manager";
+import { XAutopostCard } from "@/components/admin/x-autopost-card";
+import { getXAutopostConfig, AUTOPOST_SOURCES } from "@/lib/x-autopost";
 
 export const dynamic = "force-dynamic";
 
@@ -17,7 +19,10 @@ export default async function AdminXPage() {
     .then((files) => files.filter((f) => /\.(png|jpe?g|mp4)$/i.test(f)).sort())
     .catch(() => [] as string[]);
 
-  const [account, posts, queued, autoSend] = await Promise.all([
+  const midnight = new Date();
+  midnight.setUTCHours(0, 0, 0, 0);
+
+  const [account, posts, queued, autoSend, autopost, postedToday] = await Promise.all([
     getConnectedAccount(),
     prisma.xPost.findMany({ orderBy: { createdAt: "desc" }, take: 25 }),
     // Pending only. Decided rows are visible as their outcome in the send log
@@ -28,9 +33,22 @@ export default async function AdminXPage() {
       orderBy: { createdAt: "desc" },
     }),
     autoSendEnabled(),
+    getXAutopostConfig(),
+    prisma.xPost.count({
+      where: { source: { in: [...AUTOPOST_SOURCES] }, createdAt: { gte: midnight } },
+    }),
   ]);
 
   return (
+    <>
+      <div className="mb-5">
+        <XAutopostCard
+          enabled={autopost.enabled}
+          premium={autopost.premium}
+          dailyCap={autopost.dailyCap}
+          postedToday={postedToday}
+        />
+      </div>
     <XManager
       configured={xConfigured()}
       assets={assets}
@@ -65,5 +83,6 @@ export default async function AdminXPage() {
         createdAt: p.createdAt.toISOString(),
       }))}
     />
+    </>
   );
 }

@@ -10,7 +10,8 @@ import { siteUrl } from "@/lib/site";
 import { emailWrapper, emailLinkPill, escapeHtml } from "@/lib/email-template";
 import { unsubscribeUrl, unsubscribePostUrl } from "@/lib/unsubscribe";
 import { announceFreePick } from "@/lib/telegram-autopost";
-import type { PickResult } from "@prisma/client";
+import { announcePickToX } from "@/lib/x-autopost";
+import type { PickResult , PickSport } from "@prisma/client";
 
 // Resolved via siteUrl() so a stale *.vercel.app value in NEXT_PUBLIC_APP_URL
 // never leaks into notification links (same rule as emails/Stripe redirects).
@@ -18,6 +19,8 @@ const SITE_URL = siteUrl();
 
 interface NewPickInput {
   id: string;
+  /** Named on the X post for a premium tip, which reveals nothing else. */
+  sport: PickSport;
   matchup: string;
   selection: string;
   /** Set on player props; the text reads wrong without it. See lib/pick-text. */
@@ -40,6 +43,24 @@ export async function notifyNewPick(pick: NewPickInput): Promise<void> {
     // Before the early return below. A handicapper with no followers yet is
     // exactly the one the public channel post is worth most to, and bailing on
     // an empty recipient list would silently skip them.
+    // Both public channels, from the one place every new pick passes through.
+    // Each decides for itself what a premium pick may say — see the note at
+    // the top of x-autopost.ts.
+    await announcePickToX({
+      id: pick.id,
+      sport: pick.sport,
+      matchup: pick.matchup,
+      selection: pick.selection,
+      playerName: pick.playerName,
+      odds: pick.odds,
+      isPremium: pick.isPremium,
+      handicapper: {
+        userId: handicapper.userId,
+        handle: handicapper.handle,
+        displayName: handicapper.displayName,
+      },
+    });
+
     await announceFreePick({
       id: pick.id,
       matchup: pick.matchup,

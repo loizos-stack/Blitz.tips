@@ -5,6 +5,7 @@ import { getSetting } from "@/lib/settings";
 import { listHandicapperDirectory } from "@/lib/handicappers";
 import { X_MAX_CHARS, xLength } from "@/lib/x-api";
 import { SPORT_LABELS } from "@/lib/utils";
+import { PRIZE_CENTS, PRIZE_POOL_CENTS } from "@/lib/monthly-prizes";
 
 /**
  * The daily X rotation: five posts, four to five hours apart.
@@ -200,13 +201,19 @@ async function composeLeaderboard(): Promise<CompositionResult> {
     return { slot: "leaderboard", reason: "Fewer than three handicappers with a settled record." };
   }
 
+  // The prize figures come from the same constants that decide what is
+  // actually paid, so the post cannot promise a pool the payout code does not
+  // honour. Change the split and this sentence follows it.
+  const pool = `$${(PRIZE_POOL_CENTS / 100).toLocaleString("en-US")}`;
+  const places = PRIZE_CENTS.length;
+
   return {
     slot: "leaderboard",
     subject: null,
     imageUrl: `${siteUrl()}/leaderboard/opengraph-image`,
     text:
-      `This week's top five by units won.\n\n` +
-      `Nobody on this list chose which results you get to see. The leaderboard counts every pick they have ever posted, wins and losses.\n\n` +
+      `Every pick, every result, ranked by units won.\n\n` +
+      `The top ${places === 3 ? "three" : places} each month split ${pool}. Nobody on this list chose which of their results you get to see — wins and losses both count.\n\n` +
       `${siteUrl().replace(/^https?:\/\//, "")}/leaderboard`,
   };
 }

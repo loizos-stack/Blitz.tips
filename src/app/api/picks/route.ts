@@ -116,6 +116,7 @@ export async function POST(request: Request) {
   after(() =>
     notifyNewPick({
       id: pick.id,
+      sport: pick.sport,
       matchup: pick.matchup,
       selection: pick.selection,
       playerName: pick.playerName,
@@ -205,6 +206,7 @@ async function createParlay(
   after(() =>
     notifyNewPick({
       id: pick.id,
+      sport: pick.sport,
       matchup: pick.matchup,
       selection: `${legs.length}-leg parlay`,
       odds: pick.odds,

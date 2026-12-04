@@ -26,14 +26,39 @@ export const maxDuration = 60;
  * ran today, because a retried firing must not become a second identical post.
  */
 
-/** UTC hour → slot. Matches the cron triggers documented for the Worker. */
-const SCHEDULE: Record<number, XSlot> = {
-  12: "board", // 08:00 ET
-  16: "gold", // 12:00 ET
-  20: "leaderboard", // 16:00 ET
-  0: "winner", // 20:00 ET
-  3: "recruit", // 23:00 ET
-};
+/**
+ * Three posts a day, and one of them is always the leaderboard.
+ *
+ * The leaderboard slot is the one with something at stake — it names the
+ * monthly prize pool — so it holds a fixed hour rather than taking its turn.
+ * The other two hours rotate through the remaining shapes so the account does
+ * not post the same thing in the same order every day, which is the tell that
+ * makes an automated feed look automated.
+ */
+const LEADERBOARD_HOUR = 16; // 12:00 ET
+
+/** The hours that take a rotating slot, in the order they fire. */
+const ROTATING_HOURS = [12, 20] as const; // 08:00 ET and 16:00 ET
+
+/** The shapes the two rotating hours draw from. */
+const ROTATION: readonly XSlot[] = ["board", "gold", "winner", "recruit"];
+
+/** Whole days since the epoch, in UTC — what advances the rotation. */
+function dayIndex(now: Date): number {
+  return Math.floor(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()) / 86_400_000);
+}
+
+/**
+ * Which shape a rotating hour takes today.
+ *
+ * Two consecutive entries per day, so the day's two rotating posts are always
+ * different from each other — runSlot refuses a slot that has already run
+ * today, and a collision would silently cost the day its second post. Four
+ * shapes drawn two at a time means each comes round every other day.
+ */
+export function rotatingSlot(now: Date, position: number): XSlot {
+  return ROTATION[(dayIndex(now) * ROTATING_HOURS.length + position) % ROTATION.length]!;
+}
 
 /**
  * The slot for a given moment, allowing for a firing that arrives late.
@@ -45,8 +70,9 @@ const SCHEDULE: Record<number, XSlot> = {
 export function slotForHour(now: Date): XSlot | null {
   for (let back = 0; back <= 2; back += 1) {
     const hour = (now.getUTCHours() - back + 24) % 24;
-    const slot = SCHEDULE[hour];
-    if (slot) return slot;
+    if (hour === LEADERBOARD_HOUR) return "leaderboard";
+    const position = ROTATING_HOURS.indexOf(hour as (typeof ROTATING_HOURS)[number]);
+    if (position >= 0) return rotatingSlot(now, position);
   }
   return null;
 }
