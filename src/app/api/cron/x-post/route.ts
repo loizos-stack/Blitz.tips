@@ -11,15 +11,16 @@ export const maxDuration = 60;
 /**
  * Run whichever posting slot is due.
  *
- * Called by the Cloudflare Worker in workers/x-rotation. It is a
- * Cloudflare Worker rather than a Vercel cron because this plan allows daily
- * crons only, and rejects a more frequent schedule at deploy time rather than
- * degrading quietly.
+ * Driven by three Vercel crons in vercel.json, one per slot hour. It used to
+ * need a Cloudflare Worker because the project was on a plan allowing only two
+ * cron jobs, and five slots did not fit; the account is a team one now with
+ * seven other crons already deploying, so the scheduler belongs in the repo
+ * next to everything else it has to agree with. workers/x-rotation is kept as
+ * the fallback for a move back to a plan that cannot schedule this.
  *
- * THE SLOT IS DERIVED FROM THE CLOCK, not passed in by the caller. The Worker
- * is deployed by hand and is not covered by this repo's tests, so it knows only
- * when to ask, never what to post — changing the rotation is a change here,
- * with no Cloudflare edit and no chance of the two drifting apart. `?slot=` is
+ * THE SLOT IS DERIVED FROM THE CLOCK, not passed in by the caller. The
+ * scheduler only knows when to ask, never what to post, so changing the
+ * rotation is a change here and the two cannot drift apart. `?slot=` is
  * accepted for testing a specific slot by hand.
  *
  * Safe to call more than once in a slot: runSlot refuses a slot that already

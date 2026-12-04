@@ -1,3 +1,10 @@
+> **Not in use.** The site now schedules these three slots itself, as Vercel
+> crons in `vercel.json` — the project moved to a plan that allows more than
+> two cron jobs, which was the only reason this Worker existed. It was never
+> deployed to Cloudflare. Kept as the fallback if the schedule ever has to live
+> off Vercel again; everything below still works, but deploying it now would
+> mean two schedulers firing the same route.
+
 # X posting schedule (Cloudflare Cron Worker)
 
 Fires the site's posting rotation three times a day.
