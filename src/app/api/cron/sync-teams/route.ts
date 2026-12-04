@@ -19,10 +19,14 @@ export const maxDuration = 60;
  * than as an alert. Run it once to seed, and again when a new league starts
  * appearing in picks.
  *
- * ?sport=NBA limits the sweep. The crest lookups are one HTTP call per team
- * name not already known, so a first run across every sport can outlast the
- * 60s budget — and a timeout mid-sweep leaves some leagues seeded and others
- * not, with nothing in the response to say which.
+ * The sweep stops itself before the function's 60s limit and reports
+ * `truncated` with how many names are left; running it again continues from
+ * there, because a name that already has a crest is skipped. It used to simply
+ * run until the platform killed it, which surfaced in the admin panel as "Run
+ * failed" and left some leagues seeded and others not with no way to tell.
+ *
+ * ?sport=NBA narrows it to one league, which is still the quickest way to seed
+ * a specific one.
  */
 export async function GET(request: Request) {
   const cronSecret = process.env.CRON_SECRET;

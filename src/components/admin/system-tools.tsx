@@ -247,7 +247,15 @@ export function SyncTeamsCard() {
     const body = await res.json().catch(() => ({}));
     setBusy(false);
     if (!res.ok) {
-      setResult(body.error ?? "Run failed");
+      // A timeout is killed by the platform and answers with HTML, so there is
+      // no `error` field to read — saying only "Run failed" is what made the
+      // last one impossible to act on.
+      setResult(
+        body.error ??
+          (res.status === 504
+            ? "Timed out. Press again — it continues where it stopped."
+            : `Run failed (HTTP ${res.status})`)
+      );
       return;
     }
     setResult(
@@ -255,6 +263,12 @@ export function SyncTeamsCard() {
         `${body.pickSidesRecorded} of ${body.pickSidesSeen} team names on existing picks` +
         (body.unresolved?.length
           ? ` — ${body.unresolved.length} resolved nothing: ${body.unresolved.slice(0, 6).join(", ")}`
+          : "") +
+        // Say it plainly rather than reporting a partial sweep as a finished
+        // one. The button is safe to press again; the names already done are
+        // skipped.
+        (body.truncated
+          ? `. Stopped at the time limit with ${body.remaining} left — press again to continue.`
           : "")
     );
   }

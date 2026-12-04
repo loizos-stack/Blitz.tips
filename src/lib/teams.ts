@@ -23,6 +23,42 @@ import type { PickSport } from "@prisma/client";
 
 export type TeamSource = "espn" | "board" | "crest";
 
+/**
+ * How many lookups run at once, and how long the whole sweep may take.
+ *
+ * The sweep is a crest lookup per distinct team name, and run one at a time
+ * across every sport it outlasted the function's 60-second limit and died with
+ * nothing to show — the admin panel reported only "Run failed", which is
+ * exactly as useful as it sounds. So: lookups go out in parallel, and the
+ * sweep stops itself before the platform does and says what is left.
+ *
+ * Eight is chosen against TheSportsDB rather than against the clock. It is a
+ * free API doing us a favour; this is fast enough to finish a league in a few
+ * seconds and slow enough not to look like an attack.
+ */
+const CONCURRENCY = 8;
+
+/** Under the route's 60s ceiling, with room to write the response. */
+const DEFAULT_BUDGET_MS = 45_000;
+
+/** Run `work` over `items`, `limit` at a time, keeping input order. */
+async function mapWithLimit<T, R>(
+  items: readonly T[],
+  limit: number,
+  work: (item: T) => Promise<R>
+): Promise<R[]> {
+  const out: R[] = new Array(items.length);
+  let next = 0;
+  const runners = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (next < items.length) {
+      const index = next++;
+      out[index] = await work(items[index]!);
+    }
+  });
+  await Promise.all(runners);
+  return out;
+}
+
 export interface TeamInput {
   name: string;
   logoUrl?: string | null;
@@ -107,6 +143,10 @@ export interface TeamSyncReport {
   pickSidesRecorded: number;
   /** Sides that resolved nothing — the misspellings already in the data. */
   unresolved: string[];
+  /** True when the time budget ran out first. Run it again to continue. */
+  truncated: boolean;
+  /** Names still waiting for a lookup when it stopped. */
+  remaining: number;
 }
 
 /**
@@ -129,13 +169,21 @@ export interface TeamSyncReport {
  * already live on the site that resolve nothing, which is the same list as
  * "picks showing no crest". Worth looking at.
  */
-export async function syncTeams(limitSport?: PickSport): Promise<TeamSyncReport> {
+export async function syncTeams(
+  limitSport?: PickSport,
+  { budgetMs = DEFAULT_BUDGET_MS }: { budgetMs?: number } = {}
+): Promise<TeamSyncReport> {
+  const startedAt = Date.now();
+  const outOfTime = () => Date.now() - startedAt > budgetMs;
+
   const report: TeamSyncReport = {
     fromStaticTables: 0,
     fromBoard: 0,
     pickSidesSeen: 0,
     pickSidesRecorded: 0,
     unresolved: [],
+    truncated: false,
+    remaining: 0,
   };
 
   const picks = await prisma.pick.findMany({
@@ -152,10 +200,10 @@ export async function syncTeams(limitSport?: PickSport): Promise<TeamSyncReport>
   for (const sport of sports) {
     const names = getTeamNames(sport);
     if (names.length === 0) continue;
-    report.fromStaticTables += await recordTeams(
-      sport,
-      names.map((name) => ({ name, logoUrl: getTeamLogoUrl(sport, name), source: "espn" as const }))
+    const written = await mapWithLimit(names, CONCURRENCY, (name) =>
+      recordTeams(sport, [{ name, logoUrl: getTeamLogoUrl(sport, name), source: "espn" }])
     );
+    report.fromStaticTables += written.reduce((a, b) => a + b, 0);
   }
 
   // 2. The board's own fixtures. Already in the database, already spelled the
@@ -166,6 +214,7 @@ export async function syncTeams(limitSport?: PickSport): Promise<TeamSyncReport>
     distinct: ["sport", "matchup"],
   });
   const fromBoard = new Set<string>();
+  const boardNames: { sport: PickSport; name: string }[] = [];
   for (const fixture of fixtures) {
     const sides = parseMatchupSides(fixture.matchup);
     if (!sides) continue;
@@ -174,33 +223,69 @@ export async function syncTeams(limitSport?: PickSport): Promise<TeamSyncReport>
       const key = `${fixture.sport}:${normalizeTeam(trimmed)}`;
       if (!trimmed || fromBoard.has(key)) continue;
       fromBoard.add(key);
-      report.fromBoard += await recordTeams(fixture.sport, [{ name: trimmed, source: "board" }]);
+      boardNames.push({ sport: fixture.sport, name: trimmed });
     }
   }
+  const boardWritten = await mapWithLimit(boardNames, CONCURRENCY, (entry) =>
+    recordTeams(entry.sport, [{ name: entry.name, source: "board" }])
+  );
+  report.fromBoard += boardWritten.reduce((a, b) => a + b, 0);
 
   // 3. The sides of every distinct matchup, deduped so a club posted thirty
   //    times costs one lookup. Runs over board names too rather than skipping
   //    them: the board gives a spelling but no crest, and a row without one
   //    shows the suggestion as bare text.
+  //
+  //    This is the only phase that touches the network, and the only one that
+  //    can run long. Names already carrying a crest are skipped, so a second
+  //    run continues where a truncated one stopped rather than starting over.
+  const withCrest = new Set(
+    (
+      await prisma.team.findMany({
+        where: { logoUrl: { not: null }, ...(limitSport ? { sport: limitSport } : {}) },
+        select: { sport: true, normalizedName: true },
+      })
+    ).map((t) => `${t.sport}:${t.normalizedName}`)
+  );
+
   const seen = new Set<string>();
+  const todo: { sport: PickSport; name: string }[] = [];
   for (const pick of picks) {
     const sides = parseMatchupSides(pick.matchup);
     if (!sides) continue;
-
     for (const name of [sides.awayTeam, sides.homeTeam]) {
       const trimmed = name.trim();
       const key = `${pick.sport}:${normalizeTeam(trimmed)}`;
       if (!trimmed || seen.has(key)) continue;
       seen.add(key);
-      report.pickSidesSeen++;
+      if (withCrest.has(key)) continue;
+      todo.push({ sport: pick.sport, name: trimmed });
+    }
+  }
 
-      const logoUrl = await resolveTeamLogo(pick.sport, trimmed);
+  // In batches, so the budget can be checked between them. A batch is a
+  // handful of seconds at worst, which is a fine granularity to stop at.
+  for (let i = 0; i < todo.length; i += CONCURRENCY) {
+    if (outOfTime()) {
+      report.truncated = true;
+      report.remaining = todo.length - i;
+      break;
+    }
+
+    const batch = todo.slice(i, i + CONCURRENCY);
+    const resolved = await mapWithLimit(batch, CONCURRENCY, async (entry) => ({
+      entry,
+      logoUrl: await resolveTeamLogo(entry.sport, entry.name),
+    }));
+
+    for (const { entry, logoUrl } of resolved) {
+      report.pickSidesSeen++;
       if (!logoUrl) {
-        report.unresolved.push(`${pick.sport}: ${trimmed}`);
+        report.unresolved.push(`${entry.sport}: ${entry.name}`);
         continue;
       }
-      report.pickSidesRecorded += await recordTeams(pick.sport, [
-        { name: trimmed, logoUrl, source: "crest" },
+      report.pickSidesRecorded += await recordTeams(entry.sport, [
+        { name: entry.name, logoUrl, source: "crest" },
       ]);
     }
   }
