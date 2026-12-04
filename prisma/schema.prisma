@@ -1943,6 +1943,15 @@ model Team {
   /// handicapper confirms against a badge rather than against a string.
   logoUrl String?
 
+  /// When the sweep last asked for a crest and was told there isn't one.
+  ///
+  /// This is the difference between "no crest yet" and "no crest, asked".
+  /// Without it the sweep re-paid for every crestless name on every run and
+  /// never reached the end — recording the miss in `source` was no use,
+  /// because a name the odds board already gave us has its own provenance
+  /// worth keeping, and is still a perfectly good suggestion without a badge.
+  crestCheckedAt DateTime?
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
@@ -1953,6 +1962,9 @@ model Team {
   /// hundreds of names, not millions, so scanning beats making Postgres do
   /// fuzzy matching.
   @@index([sport])
+  /// The sweep's question: which names for this sport still need a crest asked
+  /// for. Without this it is a full scan every run.
+  @@index([sport, crestCheckedAt])
 }
 
 /// One click on a link in an email we sent.

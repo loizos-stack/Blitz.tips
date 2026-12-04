@@ -253,7 +253,7 @@ export function SyncTeamsCard() {
       setResult(
         body.error ??
           (res.status === 504
-            ? "Timed out. Press again — it continues where it stopped."
+            ? "Timed out — the run was killed before it could report. Tell Claude: this should no longer happen."
             : `Run failed (HTTP ${res.status})`)
       );
       return;
@@ -271,7 +271,17 @@ export function SyncTeamsCard() {
         // one. The button is safe to press again; the names already done are
         // skipped.
         (body.truncated
-          ? `. Stopped at the time limit with ${body.remaining} left — press again to continue.`
+          ? `. Stopped at the time limit in the ${body.stoppedIn} phase` +
+            (body.remaining ? ` with ${body.remaining} left` : "") +
+            " — press again to continue."
+          : "") +
+        // Where the time went, in the panel rather than only in the logs. A
+        // run that has to be pressed twice is tolerable; not knowing which
+        // phase is eating the budget is what made this take three attempts.
+        (body.timings
+          ? ` (${Object.entries(body.timings)
+              .map(([phase, ms]) => `${phase} ${Math.round(Number(ms) / 100) / 10}s`)
+              .join(", ")})`
           : "")
     );
   }

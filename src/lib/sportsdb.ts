@@ -67,15 +67,36 @@ interface SportsDbPlayer {
  * badge and the card shows a sport icon. It was not fine for the directory
  * sweep: that fires several of these at once inside a function with a hard
  * 60-second ceiling, and a request that never answers holds its slot until the
- * platform kills the whole run. Eight seconds is far longer than a healthy
- * response and far shorter than the budget it was eating.
+ * platform kills the whole run. Six seconds is far longer than a healthy
+ * response and short enough that a whole batch of them cannot overrun the
+ * sweep's own budget.
  */
-const LOOKUP_TIMEOUT_MS = 8_000;
+const LOOKUP_TIMEOUT_MS = 6_000;
 
-async function fetchJson<T>(url: string): Promise<T | null> {
+/**
+ * Whether a lookup goes through Next's data cache.
+ *
+ * "cached" is right for a board render: dozens of cards ask for the same
+ * badges, they never change, and the cache turns that into one call a week.
+ *
+ * "direct" is right for the directory sweep, and the reason is cost per call
+ * rather than freshness. A cached fetch inside a route handler is three round
+ * trips — read the cache, call the API, write the cache — and only the middle
+ * one is covered by the timeout above. The sweep asks for a hundred distinct
+ * names exactly once each, so the cache has nothing to give it and every
+ * entry it writes is one nobody reads. Paying three network calls for one
+ * answer, a hundred times, is most of what the sweep was spending its minute
+ * on.
+ */
+export type LookupMode = "cached" | "direct";
+
+async function fetchJson<T>(url: string, mode: LookupMode): Promise<T | null> {
   try {
     const res = await fetch(url, {
-      next: { revalidate: REVALIDATE_SECONDS },
+      // Never both: Next ignores `revalidate` and `no-store` together.
+      ...(mode === "direct"
+        ? { cache: "no-store" as const }
+        : { next: { revalidate: REVALIDATE_SECONDS } }),
       signal: AbortSignal.timeout(LOOKUP_TIMEOUT_MS),
     });
     if (!res.ok) return null;
@@ -99,7 +120,11 @@ function pickBySport<T extends { strSport?: string }>(items: T[], wanted?: strin
  * a team/fighter name via TheSportsDB. Returns null when unconfigured or on any
  * miss/failure so callers can fall back to the sport icon.
  */
-export async function resolveSportsDbLogo(sport: PickSport, name: string): Promise<string | null> {
+export async function resolveSportsDbLogo(
+  sport: PickSport,
+  name: string,
+  mode: LookupMode = "cached"
+): Promise<string | null> {
   const key = apiKey();
   const query = name.trim();
   if (!key || !query) return null;
@@ -110,7 +135,8 @@ export async function resolveSportsDbLogo(sport: PickSport, name: string): Promi
 
   if (INDIVIDUAL_SPORTS.has(sport)) {
     const data = await fetchJson<{ player: SportsDbPlayer[] | null }>(
-      `${base}/${key}/searchplayers.php?p=${encoded}`
+      `${base}/${key}/searchplayers.php?p=${encoded}`,
+      mode
     );
     const player = pickBySport(data?.player ?? [], wanted);
     // A square thumb reads best in the small circle; fall back to the cutout.
@@ -118,7 +144,8 @@ export async function resolveSportsDbLogo(sport: PickSport, name: string): Promi
   }
 
   const data = await fetchJson<{ teams: SportsDbTeam[] | null }>(
-    `${base}/${key}/searchteams.php?t=${encoded}`
+    `${base}/${key}/searchteams.php?t=${encoded}`,
+    mode
   );
   const team = pickBySport(data?.teams ?? [], wanted);
   return team?.strBadge || team?.strTeamBadge || null;
@@ -163,7 +190,8 @@ export async function resolveSportsDbLeagueBadge(
 
   const base = process.env.SPORTSDB_API_BASE?.trim() || DEFAULT_BASE;
   const data = await fetchJson<{ countries: SportsDbLeague[] | null }>(
-    `${base}/${key}/search_all_leagues.php?c=${encodeURIComponent(country)}&s=Soccer`
+    `${base}/${key}/search_all_leagues.php?c=${encodeURIComponent(country)}&s=Soccer`,
+    "cached"
   );
 
   const wanted = normalizeLeagueName(league);
@@ -187,8 +215,12 @@ export async function resolveSportsDbLeagueBadge(
  * table (US major leagues) and falling back to TheSportsDB for everything else.
  * Returns null when nothing resolves so callers can show the sport icon.
  */
-export async function resolveTeamLogo(sport: PickSport, name: string): Promise<string | null> {
+export async function resolveTeamLogo(
+  sport: PickSport,
+  name: string,
+  mode: LookupMode = "cached"
+): Promise<string | null> {
   const espn = getTeamLogoUrl(sport, name);
   if (espn) return espn;
-  return resolveSportsDbLogo(sport, name);
+  return resolveSportsDbLogo(sport, name, mode);
 }
