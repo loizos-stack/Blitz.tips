@@ -21,7 +21,17 @@ import type { PickSport } from "@prisma/client";
  * then offered it as the fix for itself.
  */
 
-export type TeamSource = "espn" | "board" | "crest";
+/**
+ * Where a row came from.
+ *
+ * "unresolved" is the odd one: a name the sweep looked up and found nothing
+ * for. It is recorded so the next run does not pay for the same miss again —
+ * without that, a site with more unmatchable names than matchable ones spends
+ * every run re-checking the failures and never reaches the rest, which is
+ * precisely what happened. It is excluded from every suggestion, so recording
+ * it cannot put a typo in front of anyone.
+ */
+export type TeamSource = "espn" | "board" | "crest" | "unresolved";
 
 /**
  * How many lookups run at once, and how long the whole sweep may take.
@@ -92,10 +102,15 @@ export async function recordTeams(sport: PickSport, entries: readonly TeamInput[
   return written;
 }
 
-/** Every name the site knows for one sport, for the suggester to score. */
+/**
+ * Every name the site knows for one sport, for the suggester to score.
+ *
+ * Rows recorded as "unresolved" are names the sweep could not match — typos
+ * included. They are bookkeeping, never candidates.
+ */
 export async function knownTeams(sport: PickSport): Promise<KnownTeam[]> {
   return prisma.team.findMany({
-    where: { sport },
+    where: { sport, source: { not: "unresolved" } },
     select: { name: true, normalizedName: true, logoUrl: true },
     orderBy: { name: "asc" },
   });
@@ -239,10 +254,15 @@ export async function syncTeams(
   //    This is the only phase that touches the network, and the only one that
   //    can run long. Names already carrying a crest are skipped, so a second
   //    run continues where a truncated one stopped rather than starting over.
-  const withCrest = new Set(
+  const settled = new Set(
     (
       await prisma.team.findMany({
-        where: { logoUrl: { not: null }, ...(limitSport ? { sport: limitSport } : {}) },
+        where: {
+          ...(limitSport ? { sport: limitSport } : {}),
+          // Already has a crest, or already been looked up and found nothing.
+          // Both are done; neither is worth another HTTP call this run.
+          OR: [{ logoUrl: { not: null } }, { source: "unresolved" }],
+        },
         select: { sport: true, normalizedName: true },
       })
     ).map((t) => `${t.sport}:${t.normalizedName}`)
@@ -258,7 +278,7 @@ export async function syncTeams(
       const key = `${pick.sport}:${normalizeTeam(trimmed)}`;
       if (!trimmed || seen.has(key)) continue;
       seen.add(key);
-      if (withCrest.has(key)) continue;
+      if (settled.has(key)) continue;
       todo.push({ sport: pick.sport, name: trimmed });
     }
   }
@@ -282,6 +302,10 @@ export async function syncTeams(
       report.pickSidesSeen++;
       if (!logoUrl) {
         report.unresolved.push(`${entry.sport}: ${entry.name}`);
+        // Write the miss down. Without this the next run looks it up again,
+        // and a site whose names mostly do not match spends every run on the
+        // same failures and never gets to the ones that would have worked.
+        await recordTeams(entry.sport, [{ name: entry.name, source: "unresolved" }]);
         continue;
       }
       report.pickSidesRecorded += await recordTeams(entry.sport, [

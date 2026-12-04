@@ -260,9 +260,12 @@ export function SyncTeamsCard() {
     }
     setResult(
       `${body.fromStaticTables} from the league tables, ${body.fromBoard} from the board, ` +
-        `${body.pickSidesRecorded} of ${body.pickSidesSeen} team names on existing picks` +
+        `${body.pickSidesRecorded} of ${body.pickSidesSeen} looked up on existing picks` +
+        // A run that looks up nothing is the finished state, not a broken one:
+        // every name is either recorded or already known to resolve nothing.
+        (body.pickSidesSeen === 0 ? " — nothing new to look up, the directory is up to date" : "") +
         (body.unresolved?.length
-          ? ` — ${body.unresolved.length} resolved nothing: ${body.unresolved.slice(0, 6).join(", ")}`
+          ? `. ${body.unresolved.length} resolved nothing and won't be retried: ${body.unresolved.slice(0, 6).join(", ")}`
           : "") +
         // Say it plainly rather than reporting a partial sweep as a finished
         // one. The button is safe to press again; the names already done are
@@ -297,7 +300,9 @@ export function SyncTeamsCard() {
       </div>
       <p className="mt-2 text-[11px] text-muted">
         Names that resolve nothing are the ones already live with no crest — worth a look, they are
-        usually the typos.
+        usually the typos. They are written down so later runs skip them; to look them up again
+        after fixing one, open{" "}
+        <code className="rounded bg-surface-raised px-1">/api/cron/sync-teams?retryUnresolved=1</code>.
       </p>
     </div>
   );

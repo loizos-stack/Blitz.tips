@@ -60,13 +60,29 @@ interface SportsDbPlayer {
   strRender?: string;
 }
 
+/**
+ * How long one lookup may take.
+ *
+ * There was no limit here at all, which is fine for a board render — one slow
+ * badge and the card shows a sport icon. It was not fine for the directory
+ * sweep: that fires several of these at once inside a function with a hard
+ * 60-second ceiling, and a request that never answers holds its slot until the
+ * platform kills the whole run. Eight seconds is far longer than a healthy
+ * response and far shorter than the budget it was eating.
+ */
+const LOOKUP_TIMEOUT_MS = 8_000;
+
 async function fetchJson<T>(url: string): Promise<T | null> {
   try {
-    const res = await fetch(url, { next: { revalidate: REVALIDATE_SECONDS } });
+    const res = await fetch(url, {
+      next: { revalidate: REVALIDATE_SECONDS },
+      signal: AbortSignal.timeout(LOOKUP_TIMEOUT_MS),
+    });
     if (!res.ok) return null;
     return (await res.json()) as T;
   } catch {
-    // Network/DNS/host-blocked — degrade silently to the sport-icon fallback.
+    // Network, DNS, a blocked host, or the timeout above — degrade silently to
+    // the sport-icon fallback.
     return null;
   }
 }

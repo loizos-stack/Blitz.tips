@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { requirePermission } from "@/lib/permissions";
+import { prisma } from "@/lib/prisma";
 import { syncTeams } from "@/lib/teams";
 import { SPORT_LABELS } from "@/lib/utils";
 import type { PickSport } from "@prisma/client";
@@ -27,6 +28,11 @@ export const maxDuration = 60;
  *
  * ?sport=NBA narrows it to one league, which is still the quickest way to seed
  * a specific one.
+ *
+ * ?retryUnresolved=1 forgets every name the sweep previously found nothing
+ * for, so they are looked up again. Those misses are recorded precisely so
+ * they are not retried on every run; this is the escape hatch for when a club
+ * has since gained a crest upstream, or a handicapper has fixed a typo.
  */
 export async function GET(request: Request) {
   const cronSecret = process.env.CRON_SECRET;
@@ -36,11 +42,20 @@ export async function GET(request: Request) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  const sport = new URL(request.url).searchParams.get("sport");
+  const params = new URL(request.url).searchParams;
+  const sport = params.get("sport");
   if (sport && !(sport in SPORT_LABELS)) {
     return NextResponse.json({ error: "Unknown sport" }, { status: 400 });
   }
 
+  let forgotten = 0;
+  if (params.get("retryUnresolved") === "1") {
+    const { count } = await prisma.team.deleteMany({
+      where: { source: "unresolved", ...(sport ? { sport: sport as PickSport } : {}) },
+    });
+    forgotten = count;
+  }
+
   const report = await syncTeams((sport as PickSport) ?? undefined);
-  return NextResponse.json({ ok: true, ...report });
+  return NextResponse.json({ ok: true, forgotten, ...report });
 }
