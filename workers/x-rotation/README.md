@@ -1,11 +1,12 @@
 # X posting schedule (Cloudflare Cron Worker)
 
-Fires the site's posting rotation five times a day.
+Fires the site's posting rotation three times a day.
 
 Blitz runs on Vercel's Hobby plan, which allows **daily cron jobs only**. It does
 not quietly degrade a more frequent schedule — it rejects the deployment
-outright. Posting every four to five hours therefore needs a scheduler that
-lives somewhere else, and this is it: about thirty lines of Worker calling one
+outright. Posting three times across the afternoon and evening therefore needs
+a scheduler that lives somewhere else, and this is it: about thirty lines of
+Worker calling one
 route on blitz.tips.
 
 The split is deliberate. The app decides *what* to post and *whether* to send
@@ -32,15 +33,35 @@ variable in `wrangler.toml` and can stay as it is.
 The cron triggers deploy with the Worker; there is nothing to click in the
 dashboard.
 
+## Redeploying after a schedule change
+
+The cron triggers live in `wrangler.toml` and are only read when the Worker is
+deployed, so changing the hours there does nothing until:
+
+```bash
+cd workers/x-rotation && npx wrangler deploy
+```
+
+Secrets survive a redeploy — `CRON_SECRET` does not need setting again.
+
+Removed hours are the safe direction to get wrong. A firing the site no longer
+recognises is answered with "no slot is due" and posts nothing, so a Worker
+left on the old schedule wastes invocations rather than double-posting. An
+ADDED hour is the one to deploy promptly: until you do, that slot never fires.
+
 ## The schedule
 
 | UTC | ET | Slot |
 |---|---|---|
-| 12:00 | 08:00 | Today's board |
-| 16:00 | 12:00 | Gold capper |
-| 20:00 | 16:00 | Leaderboard |
-| 00:00 | 20:00 | A pick that landed |
-| 03:00 | 23:00 | For handicappers |
+| 12:00 | 08:00 | Rotating |
+| 16:00 | 12:00 | **Leaderboard, always** |
+| 20:00 | 16:00 | Rotating |
+
+The leaderboard holds a fixed hour because it is the post with something at
+stake in it — it names the monthly prize pool. The two rotating hours draw from
+today's board, a Gold capper, a pick that landed and recruiting: two a day,
+never the same one twice, so the account does not run the same order every day.
+Four shapes drawn two at a time means each comes round every other day.
 
 Which slot belongs to which hour is decided by the site, in
 `src/app/api/cron/x-post/route.ts`. The times above only have to agree with it
@@ -76,5 +97,5 @@ only the logs tell them apart.
 
 ## If you move to Vercel Pro
 
-Delete the Worker and put the same five schedules in `vercel.json` pointing at
+Delete the Worker and put the same three schedules in `vercel.json` pointing at
 `/api/cron/x-post`. The route does not change.
