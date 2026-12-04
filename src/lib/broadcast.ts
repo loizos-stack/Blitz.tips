@@ -3,6 +3,7 @@ import { prisma } from "@/lib/prisma";
 import { sendEmailBatch, type BatchFailure } from "@/lib/email";
 import { emailWrapper } from "@/lib/email-template";
 import { unsubscribeUrl, unsubscribePostUrl } from "@/lib/unsubscribe";
+import { trackLinks } from "@/lib/email-links";
 
 /**
  * Sending one email to a list of people.
@@ -156,10 +157,19 @@ export async function deliver({
       chunk.map((r) => ({
         to: r.email,
         subject,
-        html: emailWrapper({
-          bodyHtml,
-          ...(isBroadcast ? { unsubscribeUrl: unsubscribeUrl(r.id) } : {}),
-        }),
+        // Links are rewritten per recipient, so a click is attributable to
+        // the person it was sent to rather than to the campaign alone. Only on
+        // a broadcast: correspondence with one named person is a letter, and
+        // putting a tracker in a letter is a different thing entirely.
+        html: (() => {
+          const wrapped = emailWrapper({
+            bodyHtml,
+            ...(isBroadcast ? { unsubscribeUrl: unsubscribeUrl(r.id) } : {}),
+          });
+          return isBroadcast
+            ? trackLinks(wrapped, { campaign: subjectKeyOf(subject), userId: r.id })
+            : wrapped;
+        })(),
         text,
         ...(isBroadcast ? { listUnsubscribeUrl: unsubscribePostUrl(r.id) } : {}),
       }))

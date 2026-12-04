@@ -1,6 +1,7 @@
 import { prisma } from "@/lib/prisma";
 import { EmailComposer } from "@/components/admin/email-composer";
 import { guardAdminPage } from "@/lib/permissions";
+import { EmailClicksPanel } from "@/components/admin/email-clicks-panel";
 
 export const dynamic = "force-dynamic";
 
@@ -28,6 +29,9 @@ export default async function AdminEmailsPage() {
           CONTEST_ENTRANTS: entrants,
         }}
       />
+      <div className="mt-6">
+        <EmailClicksPanel />
+      </div>
     </div>
   );
 }

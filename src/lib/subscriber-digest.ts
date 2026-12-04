@@ -6,6 +6,7 @@ import { formatOdds, unitProfit } from "@/lib/odds";
 import { siteUrl } from "@/lib/site";
 import { emailWrapper, emailLinkPill, escapeHtml } from "@/lib/email-template";
 import { unsubscribeUrl, unsubscribePostUrl } from "@/lib/unsubscribe";
+import { trackLinks } from "@/lib/email-links";
 import { isPickLocked } from "@/lib/pick-visibility";
 import { isSubscriptionActive } from "@/lib/subscription-status";
 import type { PickResult } from "@prisma/client";
@@ -158,7 +159,13 @@ export async function runSubscriberDigest(
         to: user.email,
         subject: headline,
         text: digestText(headline, newLines, resultLines),
-        html: digestHtml(headline, newLines, resultLines, unsubscribeUrl(user.id)),
+        // One campaign name for every day's digest rather than the headline,
+        // which names the handicappers who posted and so would scatter the
+        // clicks across a new campaign every morning.
+        html: trackLinks(digestHtml(headline, newLines, resultLines, unsubscribeUrl(user.id)), {
+          campaign: "subscriber-digest",
+          userId: user.id,
+        }),
         listUnsubscribeUrl: unsubscribePostUrl(user.id),
       });
       report.sent += 1;

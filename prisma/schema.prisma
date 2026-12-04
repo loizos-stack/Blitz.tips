@@ -1954,3 +1954,43 @@ model Team {
   /// fuzzy matching.
   @@index([sport])
 }
+
+/// One click on a link in an email we sent.
+///
+/// Rows appear only when someone actually clicks: the tracking link carries a
+/// signed token holding the destination, the campaign and the recipient, so
+/// nothing is written at send time. See lib/email-links.ts.
+///
+/// First-party by choice. These numbers sit next to EmailDelivery in our own
+/// database rather than in a provider's dashboard, which means a campaign can
+/// be read as "sent 412, clicked 38" in one query, and that changing email
+/// provider does not take the history with it.
+///
+/// NOTHING HERE IS A NEW IDENTIFIER. `userId` is the person we already knew we
+/// had emailed; no IP and no user agent is stored. `automated` is the one bit
+/// kept from the user agent, because mail scanners fetch every link in a
+/// message on arrival and a campaign whose clicks are mostly machines would
+/// otherwise read as a runaway success.
+model EmailClick {
+  id String @id @default(cuid())
+
+  /// Null for a send to an address with no account behind it.
+  userId String?
+
+  /// Where the link went, as it was signed.
+  url String
+
+  /// What it was sent as — the broadcast's subject key, or the job's name for
+  /// an automated send. Groups the clicks that belong to one campaign.
+  campaign String
+
+  /// A mail scanner or link-preview bot rather than a reader.
+  automated Boolean @default(false)
+
+  clickedAt DateTime @default(now())
+
+  /// The admin view: one campaign's clicks, newest first.
+  @@index([campaign, clickedAt])
+  /// Everything in a window, for the overview.
+  @@index([clickedAt])
+}
