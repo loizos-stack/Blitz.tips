@@ -1,12 +1,29 @@
 import type { PickSport } from "@prisma/client";
 
+/**
+ * Deadline for the scoreboard and box-score calls the auto-settle sweep makes.
+ *
+ * Kept in step with FETCH_TIMEOUT_MS in lib/auto-settle, which is the caller
+ * that needs it: that route has a 60s cap and no single upstream request may
+ * be allowed to spend it. Both call sites below already degrade to an empty
+ * map, so a timeout reads as "no data for this sport" and grading continues.
+ */
+const ESPN_TIMEOUT_MS = 8_000;
+
 // The Odds API scores endpoint returns only the score + completed flag — no game
 // clock or period. ESPN's public scoreboard API (same source we use for crests)
 // exposes an in-progress game's period and clock via `status.type.shortDetail`
 // (e.g. "3rd Quarter - 5:23", "Top 5th", "Halftime", "45'+2'"). We fetch it
 // best-effort and attach the detail string to live board games.
 
-const ESPN_PATH: Partial<Record<PickSport, string>> = {
+// Overridable so the fallback board can be exercised against a stub instead of
+// ESPN — same escape hatch ODDS_API_BASE and TELEGRAM_API_BASE provide.
+export const ESPN_SCOREBOARD_BASE = (
+  process.env.ESPN_API_BASE?.trim() || "https://site.api.espn.com/apis/site/v2/sports"
+).replace(/\/+$/, "");
+
+/** The sports ESPN exposes on a single scoreboard slug. Shared with espn-odds.ts. */
+export const ESPN_PATH: Partial<Record<PickSport, string>> = {
   NFL: "football/nfl",
   NBA: "basketball/nba",
   WNBA: "basketball/wnba",
@@ -52,7 +69,7 @@ interface EspnMmaEvent {
 export async function getUfcFighterSet(): Promise<Set<string>> {
   const set = new Set<string>();
   try {
-    const res = await fetch("https://site.api.espn.com/apis/site/v2/sports/mma/ufc/scoreboard", {
+    const res = await fetch(`${ESPN_SCOREBOARD_BASE}/mma/ufc/scoreboard`, {
       next: { revalidate: 60 * 60 },
     });
     if (!res.ok) return set;
@@ -95,7 +112,7 @@ export async function getLiveGameStates(sport: PickSport): Promise<Map<string, s
   if (!path) return map;
 
   try {
-    const res = await fetch(`https://site.api.espn.com/apis/site/v2/sports/${path}/scoreboard`, {
+    const res = await fetch(`${ESPN_SCOREBOARD_BASE}/${path}/scoreboard`, {
       next: { revalidate: 30 },
     });
     if (!res.ok) return map;
@@ -161,8 +178,13 @@ export async function getFinalPeriodScores(sport: PickSport): Promise<Map<string
   if (!path) return map;
 
   try {
-    const res = await fetch(`https://site.api.espn.com/apis/site/v2/sports/${path}/scoreboard`, {
+    const res = await fetch(`${ESPN_SCOREBOARD_BASE}/${path}/scoreboard`, {
       next: { revalidate: 300 },
+      // Abandoned rather than allowed to hang: this runs inside the auto-settle
+      // sweep, which has a 60s cap for the whole job. Already best-effort — the
+      // catch below returns an empty map — so a timeout costs this sport's
+      // period picks one run, not the entire sweep.
+      signal: AbortSignal.timeout(ESPN_TIMEOUT_MS),
     });
     if (!res.ok) return map;
     const data = (await res.json()) as { events?: EspnPeriodEvent[] };
@@ -303,8 +325,8 @@ export async function getPlayerStats(sport: PickSport, espnEventId: string): Pro
 
   try {
     const res = await fetch(
-      `https://site.api.espn.com/apis/site/v2/sports/${path}/summary?event=${espnEventId}`,
-      { next: { revalidate: 300 } }
+      `${ESPN_SCOREBOARD_BASE}/${path}/summary?event=${espnEventId}`,
+      { next: { revalidate: 300 }, signal: AbortSignal.timeout(ESPN_TIMEOUT_MS) }
     );
     if (!res.ok) return out;
     const data = (await res.json()) as { boxscore?: { players?: EspnBoxTeam[] } };

@@ -1,33 +1,21 @@
 import { NextResponse, after } from "next/server";
 import { auth } from "@/auth";
 import { prisma } from "@/lib/prisma";
-import { createPickSchema, createParlaySchema } from "@/lib/validations";
+import { resolvePlayer } from "@/lib/player-lookup";
+import { createPickSchema, createParlaySchema, firstValidationError } from "@/lib/validations";
 import { isEmailVerified } from "@/lib/verification";
 import { logActivity } from "@/lib/audit";
 import { notifyNewPick } from "@/lib/notifications";
+import { logHandicapperIp } from "@/lib/handicapper-ip";
+import { rememberMatchupTeams } from "@/lib/teams";
 import { combineParlayOdds } from "@/lib/odds";
 import type { BetType, PickSport } from "@prisma/client";
 
-// Keep a handicapper searchable/rankable for every sport they actually post in:
-// if a tip (or parlay leg) covers a sport that isn't yet on their profile, add
-// it. Best-effort — a failure here must never block the pick from being saved.
-async function ensureProfileSports(
-  handicapperId: string,
-  current: PickSport[],
-  incoming: (PickSport | null | undefined)[]
-) {
-  const have = new Set(current);
-  const toAdd = [...new Set(incoming.filter((s): s is PickSport => s != null && !have.has(s)))];
-  if (toAdd.length === 0) return;
-  try {
-    await prisma.handicapperProfile.update({
-      where: { id: handicapperId },
-      data: { sports: { push: toAdd } },
-    });
-  } catch {
-    // Non-fatal: the pick is already created; the sport just won't be added.
-  }
-}
+// There is no longer a profile `sports` column to keep in step: the sports a
+// handicapper covers are read straight off their picks at render time (see
+// lib/handicappers → sportsFromPicks). This used to push each new sport onto
+// the profile, which only ever added — a sport posted once and abandoned, or a
+// pick later deleted, stayed on the profile and in the filters forever.
 
 export async function POST(request: Request) {
   const session = await auth();
@@ -49,12 +37,12 @@ export async function POST(request: Request) {
 
   // Parlays carry a `legs` array; combined odds are computed server-side.
   if (body && Array.isArray(body.legs)) {
-    return createParlay(body, handicapper, session.user.email);
+    return createParlay(request, body, handicapper, session.user.email);
   }
 
   const parsed = createPickSchema.safeParse(body);
   if (!parsed.success) {
-    return NextResponse.json({ error: parsed.error.issues[0]?.message ?? "Invalid input" }, { status: 400 });
+    return NextResponse.json({ error: firstValidationError(parsed.error) }, { status: 400 });
   }
 
   const eventStartsAt = new Date(parsed.data.eventStartsAt);
@@ -67,6 +55,16 @@ export async function POST(request: Request) {
       { status: 400 }
     );
   }
+
+  // The player's face, decided once, here. A name match on every render is the
+  // shape of per-request work that put this site over its CPU allowance, and
+  // freezing the answer also means a pick keeps the photo it was posted with.
+  // Null is the ordinary outcome — most sports have no photos, and an ambiguous
+  // name deliberately resolves to nothing rather than a guess.
+  const resolvedPlayer = await resolvePlayer(
+    parsed.data.sport as PickSport,
+    parsed.data.playerName
+  );
 
   const pick = await prisma.pick.create({
     data: {
@@ -89,10 +87,11 @@ export async function POST(request: Request) {
       side: parsed.data.side,
       linePoint: parsed.data.linePoint,
       playerName: parsed.data.playerName,
+      playerEspnId: resolvedPlayer?.espnId ?? null,
+      playerPhotoUrl: resolvedPlayer?.photoUrl ?? null,
+      playerTeam: resolvedPlayer?.team ?? null,
     },
   });
-
-  await ensureProfileSports(handicapper.id, handicapper.sports, [parsed.data.sport as PickSport]);
 
   await logActivity({
     actorId: session.user.id,
@@ -103,12 +102,24 @@ export async function POST(request: Request) {
     detail: `${pick.matchup} — ${pick.selection} @ ${pick.odds}`,
   });
 
+  // Where this was posted from, for the monthly-prize integrity view. After
+  // the response, and swallowed inside, so it can never cost someone a pick.
+  after(() => logHandicapperIp(request, handicapper.id, handicapper.userId, "pick.create"));
+
+  // Teach the team directory the names on this matchup, so the next person to
+  // type one gets spell-checked against it. Only sides that actually resolve a
+  // crest are kept, which is what stops a typo being learned and then offered
+  // back as the correction for itself.
+  after(() => rememberMatchupTeams(pick.sport, pick.matchup));
+
   // Notify the handicapper's followers and subscribers after the response.
   after(() =>
     notifyNewPick({
       id: pick.id,
+      sport: pick.sport,
       matchup: pick.matchup,
       selection: pick.selection,
+      playerName: pick.playerName,
       odds: pick.odds,
       isPremium: pick.isPremium,
       handicapper: {
@@ -126,15 +137,19 @@ export async function POST(request: Request) {
 // Create a PARLAY pick: store each leg and set the parent Pick's odds to the
 // combined (multiplied) American odds.
 async function createParlay(
+  request: Request,
   body: unknown,
-  handicapper: { id: string; userId: string; handle: string; displayName: string; sports: PickSport[] },
+  handicapper: { id: string; userId: string; handle: string; displayName: string },
   actorEmail: string | null | undefined
 ) {
   const handicapperId = handicapper.id;
   const actorId = handicapper.userId;
   const parsed = createParlaySchema.safeParse(body);
   if (!parsed.success) {
-    return NextResponse.json({ error: parsed.error.issues[0]?.message ?? "Invalid parlay" }, { status: 400 });
+    return NextResponse.json(
+      { error: firstValidationError(parsed.error, "Check the parlay and try again.") },
+      { status: 400 }
+    );
   }
 
   const eventStartsAt = new Date(parsed.data.eventStartsAt);
@@ -177,12 +192,6 @@ async function createParlay(
     include: { parlayLegs: { orderBy: { order: "asc" } } },
   });
 
-  // Cover the parlay's own sport tag plus any per-leg sports.
-  await ensureProfileSports(handicapperId, handicapper.sports, [
-    sport as PickSport,
-    ...legs.map((l) => (l.sport as PickSport | undefined) ?? null),
-  ]);
-
   await logActivity({
     actorId,
     actorEmail,
@@ -192,9 +201,12 @@ async function createParlay(
     detail: `${legs.length}-leg parlay @ ${combinedOdds}`,
   });
 
+  after(() => logHandicapperIp(request, handicapper.id, handicapper.userId, "pick.create"));
+
   after(() =>
     notifyNewPick({
       id: pick.id,
+      sport: pick.sport,
       matchup: pick.matchup,
       selection: `${legs.length}-leg parlay`,
       odds: pick.odds,

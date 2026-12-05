@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="989" height="608" viewBox="0 0 989 608">
+  <title>BET</title>
+  <g transform="skewX(-11)" transform-origin="494.5 304">
+    <g transform="translate(160 90)" stroke="#0b0b0b" stroke-width="122" stroke-linecap="round" stroke-linejoin="round" fill="none"><g transform="translate(0 0)"><path d="M0,100 L0,400"/><path d="M0,100 H85 A75,75 0 0 1 85,250 H0"/><path d="M0,250 H100 A75,75 0 0 1 100,400 H0"/></g><g transform="translate(273 0)"><path d="M0,100 L0,400"/><path d="M0,100 H150"/><path d="M0,250 H120"/><path d="M0,400 H150"/></g><g transform="translate(511 0)"><path d="M0,100 H200"/><path d="M100,100 L100,400"/></g></g>
+    <g transform="translate(134 64)" stroke="#0b0b0b" stroke-width="122" stroke-linecap="round" stroke-linejoin="round" fill="none"><g transform="translate(0 0)"><path d="M0,100 L0,400"/><path d="M0,100 H85 A75,75 0 0 1 85,250 H0"/><path d="M0,250 H100 A75,75 0 0 1 100,400 H0"/></g><g transform="translate(273 0)"><path d="M0,100 L0,400"/><path d="M0,100 H150"/><path d="M0,250 H120"/><path d="M0,400 H150"/></g><g transform="translate(511 0)"><path d="M0,100 H200"/><path d="M100,100 L100,400"/></g></g>
+    <g transform="translate(134 64)" stroke="#ffffff" stroke-width="88" stroke-linecap="round" stroke-linejoin="round" fill="none"><g transform="translate(0 0)"><path d="M0,100 L0,400"/><path d="M0,100 H85 A75,75 0 0 1 85,250 H0"/><path d="M0,250 H100 A75,75 0 0 1 100,400 H0"/></g><g transform="translate(273 0)"><path d="M0,100 L0,400"/><path d="M0,100 H150"/><path d="M0,250 H120"/><path d="M0,400 H150"/></g><g transform="translate(511 0)"><path d="M0,100 H200"/><path d="M100,100 L100,400"/></g></g>
+  </g>
+</svg>
