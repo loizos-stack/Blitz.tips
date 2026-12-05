@@ -6,6 +6,7 @@ import { getSetting } from "@/lib/settings";
 import { formatOdds } from "@/lib/odds";
 import { SPORT_LABELS } from "@/lib/utils";
 import { postTweet, xConfigured, X_MAX_CHARS, xLength } from "@/lib/x-api";
+import { verifiedBadgePlan } from "@/lib/plans";
 import type { PickSport } from "@prisma/client";
 
 /**
@@ -22,6 +23,24 @@ import type { PickSport } from "@prisma/client";
  * That split is enforced here, in the function that composes the post, rather
  * than at the call site. The call site is one line in a notification fan-out
  * that will be edited by someone who is not thinking about paywalls.
+ *
+ * ## Only Silver and Gold are announced
+ *
+ * A Free handicapper's tips are not posted to the brand account. The account
+ * is a finite, billed channel, and pointing it at everyone turns the paid
+ * plans' most visible benefit into something nobody needs to pay for.
+ *
+ * The check is `verifiedBadgePlan`, the same function that decides whether a
+ * handicapper shows a plan badge beside their name. Reusing it is the point:
+ * what the site presents as a paying handicapper and what the X account
+ * promotes should never be able to drift apart. It is false for a lapsed
+ * subscription as well as for Free, so a plan that stops being paid for stops
+ * being posted, with no sweep required.
+ *
+ * Like the premium split, this is enforced here rather than at the call site,
+ * and it reads the plan from the database rather than trusting the caller —
+ * the caller is a notification fan-out, and a field it forgets to pass must
+ * not be able to turn the gate off.
  *
  * ## Every post costs money
  *
@@ -78,7 +97,7 @@ export interface PickAnnouncement {
   playerName?: string | null;
   odds: number;
   isPremium: boolean;
-  handicapper: { userId: string; handle: string; displayName: string };
+  handicapper: { id: string; userId: string; handle: string; displayName: string };
 }
 
 /** The pick's own page — what every one of these posts links to. */
@@ -124,12 +143,34 @@ async function postedToday(): Promise<number> {
   });
 }
 
+/**
+ * Whether this handicapper's tips go to the brand account at all.
+ *
+ * Silver and Gold, and only while the plan is actually active. Read from the
+ * database on purpose — see the note at the top. A profile that has gone
+ * missing answers no, which is the safe direction: the cost of not posting a
+ * tip is one tip.
+ *
+ * Exported for the tests: which handicappers reach the brand account is the
+ * other thing in this file worth checking on every change.
+ */
+export async function isAnnouncablePlan(handicapperId: string): Promise<boolean> {
+  const profile = await prisma.handicapperProfile.findUnique({
+    where: { id: handicapperId },
+    select: { plan: true, planStatus: true },
+  });
+  if (!profile) return false;
+  return verifiedBadgePlan(profile.plan, profile.planStatus) !== null;
+}
+
 export async function announcePickToX(pick: PickAnnouncement): Promise<void> {
   try {
     if (!xConfigured()) return;
 
     const config = await getXAutopostConfig();
     if (!config.enabled) return;
+
+    if (!(await isAnnouncablePlan(pick.handicapper.id))) return;
 
     const text = composePickPost(pick, config.premium);
     if (!text) return;

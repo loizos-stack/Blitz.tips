@@ -12,7 +12,6 @@ import { sportsbookForVisitor } from "@/lib/sportsbooks";
 import { PickCard } from "@/components/pick-card";
 import { ShareButtons } from "@/components/share-buttons";
 import { Avatar } from "@/components/avatar";
-import { SHARE_CARD_SIZE } from "@/lib/share-cards";
 import { SPORT_LABELS, BET_TYPE_LABELS } from "@/lib/utils";
 import { Lock } from "lucide-react";
 
@@ -97,16 +96,12 @@ export async function generateMetadata({
       title,
       description,
       url: path,
-      images: [
-        {
-          url: `${siteUrl()}/api/share/pick/${pick.id}`,
-          width: SHARE_CARD_SIZE.width,
-          height: SHARE_CARD_SIZE.height,
-          alt: locked
-            ? `Premium pick from ${displayName} on Blitz.tips`
-            : `${pick.selection} — ${pick.matchup}`,
-        },
-      ],
+      // No `images` here on purpose. The card comes from the opengraph-image
+      // route beside this file, which Next wires into both og:image and
+      // twitter:image. Naming a URL here instead is what broke it: it pointed
+      // at /api/share/pick/<id>, and robots.txt disallows /api/, so every
+      // crawler that obeys robots.txt — Twitterbot included — showed the card
+      // with an empty grey box where the image should be.
     },
     twitter: { card: "summary_large_image", title, description },
   };

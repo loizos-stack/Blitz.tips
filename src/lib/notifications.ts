@@ -55,6 +55,9 @@ export async function notifyNewPick(pick: NewPickInput): Promise<void> {
       odds: pick.odds,
       isPremium: pick.isPremium,
       handicapper: {
+        // The id is what the plan gate looks up; without it a Free
+        // handicapper's tips would reach the brand account.
+        id: handicapper.id,
         userId: handicapper.userId,
         handle: handicapper.handle,
         displayName: handicapper.displayName,
