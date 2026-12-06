@@ -7,6 +7,8 @@ import { formatOdds } from "@/lib/odds";
 import { SPORT_LABELS } from "@/lib/utils";
 import { postTweet, xConfigured, X_MAX_CHARS, xLength } from "@/lib/x-api";
 import { verifiedBadgePlan } from "@/lib/plans";
+import { xHandleFromUrl } from "@/lib/socials";
+import { unitProfit } from "@/lib/odds";
 import type { PickSport } from "@prisma/client";
 
 /**
@@ -62,8 +64,19 @@ export const X_AUTOPOST_CAP_KEY = "x.autopost.dailyCap";
 /** Posts a day before this stops, counting failures — a loop still costs. */
 export const DEFAULT_DAILY_CAP = 20;
 
-/** The `source` written on XPost, which is also what the cap counts. */
-export const AUTOPOST_SOURCES = ["pick-free", "pick-premium"] as const;
+/**
+ * The `source` written on XPost.
+ *
+ * Split because the two kinds dedupe separately: a tip and the win it later
+ * becomes both carry the same /p/<id> link, so a single "has this pick been
+ * posted?" check would let the tip suppress the win. They share the daily cap,
+ * because the cap is about the bill and both are billed.
+ */
+const TIP_SOURCES = ["pick-free", "pick-premium"] as const;
+const WIN_SOURCE = "pick-win";
+
+/** Everything the daily cap counts. */
+export const AUTOPOST_SOURCES = [...TIP_SOURCES, WIN_SOURCE] as const;
 
 export interface AutopostConfig {
   enabled: boolean;
@@ -100,6 +113,31 @@ export interface PickAnnouncement {
   handicapper: { id: string; userId: string; handle: string; displayName: string };
 }
 
+/** A graded pick worth announcing. Only wins get here; see announceWinToX. */
+export interface WinAnnouncement {
+  id: string;
+  matchup: string;
+  selection: string;
+  playerName?: string | null;
+  odds: number;
+  units: number;
+  handicapper: { id: string; userId: string; handle: string; displayName: string };
+}
+
+/**
+ * How a handicapper is named in a post.
+ *
+ * With an X handle they are tagged, so the post reaches their own followers
+ * and they can retweet it from a notification. Without one they are named
+ * plainly — see xHandleFromUrl for why a handle is never guessed.
+ */
+export function creditFor(
+  handicapper: { displayName: string },
+  xHandle: string | null
+): string {
+  return xHandle ? `${handicapper.displayName} (@${xHandle})` : handicapper.displayName;
+}
+
 /** The pick's own page — what every one of these posts links to. */
 export function pickUrl(id: string): string {
   return `${siteUrl().replace(/^https?:\/\//, "")}/p/${id}`;
@@ -111,9 +149,13 @@ export function pickUrl(id: string): string {
  * Exported for the tests: what this returns for a premium pick is the one
  * thing in this file worth checking on every change.
  */
-export function composePickPost(pick: PickAnnouncement, allowPremium: boolean): string | null {
+export function composePickPost(
+  pick: PickAnnouncement,
+  allowPremium: boolean,
+  xHandle: string | null = null
+): string | null {
   const link = pickUrl(pick.id);
-  const who = pick.handicapper.displayName;
+  const who = creditFor(pick.handicapper, xHandle);
 
   if (pick.isPremium) {
     if (!allowPremium) return null;
@@ -143,24 +185,37 @@ async function postedToday(): Promise<number> {
   });
 }
 
+export interface AnnounceContext {
+  /** Whether this handicapper's posts go to the brand account at all. */
+  allowed: boolean;
+  /** Their X username for tagging, or null when none is on the profile. */
+  xHandle: string | null;
+}
+
 /**
- * Whether this handicapper's tips go to the brand account at all.
+ * Whether to post for this handicapper, and how to name them.
  *
- * Silver and Gold, and only while the plan is actually active. Read from the
- * database on purpose — see the note at the top. A profile that has gone
- * missing answers no, which is the safe direction: the cost of not posting a
- * tip is one tip.
+ * Both answers come from one row because they are needed together and are
+ * both about the same profile as it is now, not as some caller remembered it.
+ *
+ * Silver and Gold only, and only while the plan is actually active. Read from
+ * the database on purpose — see the note at the top. A profile that has gone
+ * missing answers no, which is the safe direction: the cost of not posting is
+ * one post.
  *
  * Exported for the tests: which handicappers reach the brand account is the
  * other thing in this file worth checking on every change.
  */
-export async function isAnnouncablePlan(handicapperId: string): Promise<boolean> {
+export async function announceContextFor(handicapperId: string): Promise<AnnounceContext> {
   const profile = await prisma.handicapperProfile.findUnique({
     where: { id: handicapperId },
-    select: { plan: true, planStatus: true },
+    select: { plan: true, planStatus: true, xUrl: true },
   });
-  if (!profile) return false;
-  return verifiedBadgePlan(profile.plan, profile.planStatus) !== null;
+  if (!profile) return { allowed: false, xHandle: null };
+  return {
+    allowed: verifiedBadgePlan(profile.plan, profile.planStatus) !== null,
+    xHandle: xHandleFromUrl(profile.xUrl),
+  };
 }
 
 export async function announcePickToX(pick: PickAnnouncement): Promise<void> {
@@ -170,16 +225,17 @@ export async function announcePickToX(pick: PickAnnouncement): Promise<void> {
     const config = await getXAutopostConfig();
     if (!config.enabled) return;
 
-    if (!(await isAnnouncablePlan(pick.handicapper.id))) return;
+    const ctx = await announceContextFor(pick.handicapper.id);
+    if (!ctx.allowed) return;
 
-    const text = composePickPost(pick, config.premium);
+    const text = composePickPost(pick, config.premium, ctx.xHandle);
     if (!text) return;
 
     // Already posted. The fan-out that calls this runs after the response and
     // can be retried; a duplicate on a brand account is the one mistake here
     // that cannot be quietly undone.
     const already = await prisma.xPost.count({
-      where: { source: { in: [...AUTOPOST_SOURCES] }, text: { contains: `/p/${pick.id}` } },
+      where: { source: { in: [...TIP_SOURCES] }, text: { contains: `/p/${pick.id}` } },
     });
     if (already > 0) return;
 
@@ -209,5 +265,94 @@ export async function announcePickToX(pick: PickAnnouncement): Promise<void> {
       .catch(() => null);
   } catch (e) {
     console.error("announcePickToX failed:", e);
+  }
+}
+
+/**
+ * The post for a pick that just won, or null when it will not fit.
+ *
+ * A graded pick is public whatever it cost: `isPickLocked` stops locking a
+ * premium pick the moment it has a result, because the thing a subscriber paid
+ * for was knowing it before kickoff, not knowing it afterwards. So this names
+ * the play in full for free and premium alike, and nothing here leaks anything
+ * the pick's own page does not already show to a stranger.
+ *
+ * Exported for the tests alongside composePickPost.
+ */
+export function composeWinPost(pick: WinAnnouncement, xHandle: string | null = null): string | null {
+  const link = pickUrl(pick.id);
+  const who = creditFor(pick.handicapper, xHandle);
+  const profit = unitProfit(pick.odds, pick.units, "WIN");
+  const units = `+${profit.toFixed(2)}u`;
+  const line = `${selectionText(pick)} @ ${formatOdds(pick.odds)}`;
+
+  const full = [`✅ WINNER — ${who}`, "", pick.matchup, line, units, "", link].join("\n");
+  if (xLength(full) <= X_MAX_CHARS) return full;
+
+  // Same order of sacrifice as a tip post: the result, the play and the link
+  // are the post; the fixture is context, so the fixture is what goes.
+  const short = [`✅ WINNER — ${who}`, "", line, units, "", link].join("\n");
+  return xLength(short) <= X_MAX_CHARS ? short : null;
+}
+
+/**
+ * Post a winning pick to X as it is graded.
+ *
+ * Wins only. A losing tip is already on the handicapper's public record, which
+ * is the honest place for it; broadcasting it from the brand account is not
+ * transparency, it is just noise nobody asked for, and every post is billed.
+ *
+ * Shares the enable switch, the plan gate and the daily cap with tip posting,
+ * because it shares the account and the bill. Note that this means wins and
+ * tips compete for the same cap.
+ *
+ * Best-effort in every direction, exactly like announcePickToX: it never
+ * throws, and an X failure must not affect the grade that was just committed.
+ */
+export async function announceWinToX(pick: WinAnnouncement): Promise<void> {
+  try {
+    if (!xConfigured()) return;
+
+    const config = await getXAutopostConfig();
+    if (!config.enabled) return;
+
+    const ctx = await announceContextFor(pick.handicapper.id);
+    if (!ctx.allowed) return;
+
+    const text = composeWinPost(pick, ctx.xHandle);
+    if (!text) return;
+
+    // Scoped to the win source: the tip post for this same pick carries the
+    // same link, and counting it here would mean a tip that was announced can
+    // never have its win announced.
+    const already = await prisma.xPost.count({
+      where: { source: WIN_SOURCE, text: { contains: `/p/${pick.id}` } },
+    });
+    if (already > 0) return;
+
+    if ((await postedToday()) >= config.dailyCap) {
+      console.warn(`[x] autopost daily cap of ${config.dailyCap} reached; skipping win ${pick.id}`);
+      return;
+    }
+
+    const result = await postTweet({ text });
+
+    await prisma.xPost
+      .create({
+        data: {
+          username: pick.handicapper.handle,
+          text,
+          asset: null,
+          tweetId: result.tweetId,
+          ok: result.ok,
+          error: result.error,
+          source: WIN_SOURCE,
+          sentById: pick.handicapper.userId,
+          sentByEmail: `@${pick.handicapper.handle}`,
+        },
+      })
+      .catch(() => null);
+  } catch (e) {
+    console.error("announceWinToX failed:", e);
   }
 }

@@ -66,9 +66,12 @@ export function XAutopostCard({
         <Zap className="h-4 w-4 text-accent" /> Post every tip
       </p>
       <p className="mt-1 text-xs text-muted">
-        Each new tip goes out as its own post, linking to the pick. A free tip is published in
-        full. A premium tip says only that it exists and who posted it &mdash; never the fixture,
-        the market or the line.
+        Each new tip goes out as its own post, linking to the pick, and every tip that{" "}
+        <strong>wins</strong> gets a second post as it is graded. A free tip is published in full.
+        A premium tip says only that it exists and who posted it &mdash; never the fixture, the
+        market or the line &mdash; until it settles, at which point it is public anyway and the
+        win names the play. Only Silver and Gold handicappers are posted, and they are tagged by
+        the X link on their profile.
       </p>
 
       <div className="mt-4 flex flex-wrap items-center gap-3">
@@ -115,7 +118,8 @@ export function XAutopostCard({
       <p className="mt-3 text-xs text-muted">
         {postedToday} posted today{postedToday >= initialCap ? " — the cap has been reached" : ""}.
         X bills per post, and more when a post carries a link, so the cap is what stops a busy
-        afternoon becoming a bill.
+        afternoon becoming a bill. Tips and wins share it, so a day of heavy posting can use the
+        cap up before the evening&rsquo;s results land.
       </p>
 
       {error && <p className="mt-2 text-sm text-danger">{error}</p>}

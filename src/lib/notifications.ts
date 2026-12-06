@@ -10,7 +10,7 @@ import { siteUrl } from "@/lib/site";
 import { emailWrapper, emailLinkPill, escapeHtml } from "@/lib/email-template";
 import { unsubscribeUrl, unsubscribePostUrl } from "@/lib/unsubscribe";
 import { announceFreePick } from "@/lib/telegram-autopost";
-import { announcePickToX } from "@/lib/x-autopost";
+import { announcePickToX, announceWinToX } from "@/lib/x-autopost";
 import type { PickResult , PickSport } from "@prisma/client";
 
 // Resolved via siteUrl() so a stale *.vercel.app value in NEXT_PUBLIC_APP_URL
@@ -223,6 +223,23 @@ export async function notifyPickSettled(pick: SettledPickInput): Promise<void> {
     if (pick.result !== "WIN" && pick.result !== "LOSS") return;
 
     const { handicapper } = pick;
+
+    // Before the recipient lookup and its early return, for the same reason
+    // the new-pick fan-out posts first: a handicapper with no followers yet is
+    // exactly the one a public post is worth most to, and bailing on an empty
+    // recipient list would silently skip them. Wins only — see announceWinToX.
+    if (pick.result === "WIN") {
+      await announceWinToX({
+        id: pick.id,
+        matchup: pick.matchup,
+        selection: pick.selection,
+        playerName: pick.playerName,
+        odds: pick.odds,
+        units: pick.units,
+        handicapper,
+      });
+    }
+
     const [follows, subs] = await Promise.all([
       prisma.follow.findMany({ where: { handicapperId: handicapper.id }, select: { followerId: true } }),
       prisma.subscription.findMany({
