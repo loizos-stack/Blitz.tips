@@ -6,6 +6,10 @@ import { prisma } from "@/lib/prisma";
 import { siteUrl } from "@/lib/site";
 import { isPickLocked, redactLockedPick } from "@/lib/pick-visibility";
 import { canBypassPickPaywall } from "@/lib/permissions";
+import { SubscribeButton } from "@/components/subscribe-button";
+import { directPaymentSettings } from "@/lib/direct-payments";
+import { platformCollectEnabled, collectsOnPlatform } from "@/lib/platform-collect";
+import { nowPaymentsConfigured } from "@/lib/nowpayments";
 import { isSubscriptionActive } from "@/lib/subscription-status";
 import { enrichPickCrests } from "@/lib/pick-logos";
 import { sportsbookForVisitor } from "@/lib/sportsbooks";
@@ -40,7 +44,27 @@ async function loadPick(id: string) {
     include: {
       parlayLegs: { select: { id: true, matchup: true, selection: true, odds: true } },
       handicapper: {
-        select: { id: true, handle: true, displayName: true, avatarUrl: true, suspendedAt: true },
+        select: {
+          id: true,
+          userId: true,
+          handle: true,
+          displayName: true,
+          avatarUrl: true,
+          suspendedAt: true,
+          // For the subscribe box below the name. Selected here rather than
+          // loaded through getHandicapperByHandle, which the profile uses:
+          // that one pulls every pick with its parlay legs and every approved
+          // review, and its own docstring calls it the heaviest query on the
+          // site. The handicapper row is already joined for the header, so
+          // these cost nothing.
+          weeklyPriceCents: true,
+          monthlyPriceCents: true,
+          annualPriceCents: true,
+          subscriptionTrialDays: true,
+          priceCurrency: true,
+          stripeAccountReady: true,
+          stripeAccountId: true,
+        },
       },
     },
   });
@@ -113,8 +137,19 @@ export default async function PickPage({ params }: { params: Promise<{ id: strin
   if (!pick) notFound();
 
   const session = await auth();
-  const unlocked = await viewerCanSee(pick, session?.user.id);
-  const locked = isPickLocked(pick, unlocked);
+  const viewer = await viewerState(pick, session?.user.id);
+  const locked = isPickLocked(pick, viewer.canSee);
+
+  // What the subscribe box needs. Three settings reads, all of them cached
+  // getSetting lookups, and no extra query for the handicapper: their row came
+  // back with the pick.
+  const [direct, platformCollect] = await Promise.all([
+    directPaymentSettings(),
+    platformCollectEnabled(),
+  ]);
+  const canTakeCards =
+    pick.handicapper.stripeAccountReady ||
+    collectsOnPlatform(pick.handicapper, platformCollect);
 
   const [enriched] = await enrichPickCrests([pick]);
   const book = await sportsbookForVisitor();
@@ -145,6 +180,39 @@ export default async function PickPage({ params }: { params: Promise<{ id: strin
           </span>
         </Link>
 
+        {/* How to pay this handicapper, before the pick rather than after it.
+            A link shared to X lands a stranger here with no profile page
+            around it, and by the time they have read the card they have had
+            the whole reason to subscribe and nowhere to do it. Hidden from the
+            handicapper themselves, and replaced by a confirmation for someone
+            already subscribed. */}
+        {!viewer.isOwner && (
+          <div className="mt-4">
+            {viewer.isSubscribed ? (
+              <div className="card p-4 text-center text-sm text-accent">
+                You&apos;re subscribed to {displayName}
+              </div>
+            ) : (
+              <SubscribeButton
+                handicapperId={pick.handicapper.id}
+                displayName={displayName}
+                packages={{
+                  WEEKLY: pick.handicapper.weeklyPriceCents,
+                  MONTHLY: pick.handicapper.monthlyPriceCents,
+                  ANNUAL: pick.handicapper.annualPriceCents,
+                }}
+                isSignedIn={Boolean(session)}
+                isReady={canTakeCards}
+                isOwner={false}
+                cryptoEnabled={nowPaymentsConfigured()}
+                directMethods={direct.enabled ? direct.methods : []}
+                trialDays={pick.handicapper.subscriptionTrialDays}
+                currency={pick.handicapper.priceCurrency}
+              />
+            )}
+          </div>
+        )}
+
         <div className="mt-4">
           <PickCard
             pick={locked ? redactLockedPick(enriched) : enriched}
@@ -163,12 +231,11 @@ export default async function PickPage({ params }: { params: Promise<{ id: strin
               It unlocks for everyone two hours after the game starts, or as soon as it&apos;s
               graded — so the record stays checkable either way.
             </p>
-            <Link
-              href={`/handicappers/${handle}`}
-              className="mt-3 inline-block rounded-lg bg-accent px-4 py-2 text-sm font-semibold text-accent-foreground hover:opacity-90"
-            >
-              See subscription options
-            </Link>
+            {/* No "see subscription options" button here any more: the packages
+                are in the box above the card, so this one sent people away to
+                the profile to find what they had already scrolled past. What
+                is left is the part that box does not say — when it unlocks
+                for free. */}
           </div>
         )}
 
@@ -186,31 +253,41 @@ export default async function PickPage({ params }: { params: Promise<{ id: strin
   );
 }
 
+interface ViewerState {
+  /** This handicapper, looking at their own pick. */
+  isOwner: boolean;
+  /** Paying them right now. */
+  isSubscribed: boolean;
+  /** May see the play itself. */
+  canSee: boolean;
+}
+
 /**
- * Whether this viewer may see the play itself.
+ * Who the viewer is to this pick, in one pass.
  *
- * The same three ways in as the public profile — the handicapper themselves, an
- * active subscriber, or an admin who manages picks — because a pick shown at
- * two URLs that disagree about who may read it is a paywall with a hole in it.
+ * `canSee` has the same three ways in as the public profile — the handicapper
+ * themselves, an active subscriber, or an admin who manages picks — because a
+ * pick shown at two URLs that disagree about who may read it is a paywall with
+ * a hole in it.
+ *
+ * Owner and subscriber come back separately because the subscribe box needs
+ * them too, and asking the same two questions twice on one page would be two
+ * extra queries for answers already in hand. Note the asymmetry that keeps:
+ * an admin with the paywall bypass can read the pick but is NOT a subscriber,
+ * so they are still offered the box rather than told they are subscribed.
  */
-async function viewerCanSee(pick: LoadedPick, userId: string | undefined): Promise<boolean> {
-  if (!userId) return false;
-  if (pick.handicapper.id && (await ownsProfile(pick.handicapper.id, userId))) return true;
+async function viewerState(pick: LoadedPick, userId: string | undefined): Promise<ViewerState> {
+  if (!userId) return { isOwner: false, isSubscribed: false, canSee: false };
+
+  const isOwner = pick.handicapper.userId === userId;
+  if (isOwner) return { isOwner: true, isSubscribed: false, canSee: true };
 
   const sub = await prisma.subscription.findUnique({
     where: {
       subscriberId_handicapperId: { subscriberId: userId, handicapperId: pick.handicapperId },
     },
   });
-  if (isSubscriptionActive(sub)) return true;
+  const isSubscribed = isSubscriptionActive(sub);
 
-  return canBypassPickPaywall();
-}
-
-async function ownsProfile(handicapperId: string, userId: string): Promise<boolean> {
-  const profile = await prisma.handicapperProfile.findUnique({
-    where: { id: handicapperId },
-    select: { userId: true },
-  });
-  return profile?.userId === userId;
+  return { isOwner: false, isSubscribed, canSee: isSubscribed || (await canBypassPickPaywall()) };
 }
