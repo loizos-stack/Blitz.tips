@@ -114,6 +114,7 @@ export function AdminPickRow({
               odds={pick.odds}
               units={pick.units}
               result={pick.result as never}
+              eventStartsAt={pick.eventStartsAt}
             />
             <AdminButton
               endpoint={`/api/admin/picks/${pick.id}`}

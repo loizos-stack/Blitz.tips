@@ -1,6 +1,7 @@
 import { NextResponse, after } from "next/server";
 import { auth } from "@/auth";
 import { prisma } from "@/lib/prisma";
+import { resolveStartTime } from "@/lib/board-start-time";
 import { resolvePlayer } from "@/lib/player-lookup";
 import { createPickSchema, createParlaySchema, firstValidationError } from "@/lib/validations";
 import { isEmailVerified } from "@/lib/verification";
@@ -45,10 +46,20 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: firstValidationError(parsed.error) }, { status: 400 });
   }
 
-  const eventStartsAt = new Date(parsed.data.eventStartsAt);
-  if (Number.isNaN(eventStartsAt.getTime())) {
+  const typedStartsAt = new Date(parsed.data.eventStartsAt);
+  if (Number.isNaN(typedStartsAt.getTime())) {
     return NextResponse.json({ error: "Invalid event start time" }, { status: 400 });
   }
+
+  // A pick taken off the board already carries the fixture's own start time.
+  // A hand-typed one carries whatever the date control was given, so the board
+  // gets the last word when it knows the game. See lib/board-start-time.
+  const eventStartsAt = parsed.data.oddsApiEventId
+    ? typedStartsAt
+    : await resolveStartTime(parsed.data.sport as PickSport, parsed.data.matchup, typedStartsAt);
+
+  // After the correction, not before: a game the board says has already
+  // started should be refused even when the typed time claimed otherwise.
   if (eventStartsAt.getTime() <= Date.now()) {
     return NextResponse.json(
       { error: "This game has already started — you can't post a tip on it." },

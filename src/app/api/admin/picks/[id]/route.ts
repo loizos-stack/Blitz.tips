@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { revalidateTag } from "next/cache";
 import type { Session } from "next-auth";
 import { prisma } from "@/lib/prisma";
+import { resolveStartTime } from "@/lib/board-start-time";
 import { formatOdds, unitProfit } from "@/lib/odds";
 import { requirePermission } from "@/lib/permissions";
 import { logAdmin } from "@/lib/audit";
@@ -80,6 +81,7 @@ async function correctPick(session: Session, id: string, body: unknown) {
       // Not editable here, but both feed the profit this correction moves.
       units: true,
       result: true,
+      eventStartsAt: true,
     },
   });
   if (!before) return NextResponse.json({ error: "Pick not found" }, { status: 404 });
@@ -105,9 +107,29 @@ async function correctPick(session: Session, id: string, body: unknown) {
     );
   }
 
-  const changed = (Object.keys(data) as (keyof typeof data)[]).filter(
-    (k) => data[k] !== before[k]
+  // The kick-off is a string on the way in and a Date in the row, so it is
+  // resolved and compared separately from the plain scalar fields below.
+  //
+  // The board still gets the last word, exactly as it does when a pick is
+  // posted: if this fixture is on the board, a typed time that disagrees with
+  // it is the same mistake whoever types it. For a game the board does not
+  // carry, the typed value stands and the admin has full control.
+  let startsAt: Date | null = null;
+  if (data.eventStartsAt !== undefined) {
+    const typed = new Date(data.eventStartsAt);
+    if (Number.isNaN(typed.getTime())) {
+      return NextResponse.json({ error: "Invalid event start time" }, { status: 400 });
+    }
+    startsAt = await resolveStartTime(before.sport, after.matchup, typed);
+  }
+  const startsAtChanged =
+    startsAt !== null && startsAt.getTime() !== before.eventStartsAt.getTime();
+
+  const { eventStartsAt: _typedStart, ...scalars } = data;
+  const changed = (Object.keys(scalars) as (keyof typeof scalars)[]).filter(
+    (k) => scalars[k] !== before[k]
   );
+  if (startsAtChanged) changed.push("eventStartsAt" as never);
   if (changed.length === 0) return NextResponse.json({ ok: true, unchanged: true });
 
   // Correcting WHO the prop is on has to re-resolve the photo and the club.
@@ -124,14 +146,17 @@ async function correctPick(session: Session, id: string, body: unknown) {
 
   await prisma.pick.update({
     where: { id },
-    data: playerChanged
-      ? {
-          ...data,
-          playerEspnId: resolved?.espnId ?? null,
-          playerPhotoUrl: resolved?.photoUrl ?? null,
-          playerTeam: resolved?.team ?? null,
-        }
-      : data,
+    data: {
+      ...scalars,
+      ...(startsAtChanged ? { eventStartsAt: startsAt! } : {}),
+      ...(playerChanged
+        ? {
+            playerEspnId: resolved?.espnId ?? null,
+            playerPhotoUrl: resolved?.photoUrl ?? null,
+            playerTeam: resolved?.team ?? null,
+          }
+        : {}),
+    },
   });
 
   // What the price change actually did to the record. Units won is computed

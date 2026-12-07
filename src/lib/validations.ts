@@ -249,6 +249,13 @@ export const correctPickSchema = z
     // handicapper who posted a price they never got. Same validator the
     // posting form uses, so an admin cannot save a price a capper could not.
     odds: boundedOdds.optional(),
+    // The kick-off. Until this existed a wrong start time could not be fixed
+    // at all — not by the handicapper, not by an admin — and the only way out
+    // was deleting the pick, which throws away its link and its posted-at
+    // proof. A wrong time decides when a premium pick unlocks, whether it
+    // still reads as pending after the game, and when the settler looks for a
+    // score, so it is worth being able to correct in place.
+    eventStartsAt: z.string().min(1).optional(),
   })
   .refine((v) => Object.keys(v).length > 0, { message: "Nothing to correct." });
 

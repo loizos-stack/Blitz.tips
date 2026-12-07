@@ -18,6 +18,15 @@ import type { PickResult } from "@prisma/client";
  * line. The server rejects that combination too; this form is what stops an
  * admin running into it.
  */
+/** A Date as the "YYYY-MM-DDTHH:mm" that datetime-local expects, in local time. */
+function toLocalInput(d: Date): string {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return (
+    `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}` +
+    `T${pad(d.getHours())}:${pad(d.getMinutes())}`
+  );
+}
+
 export function PickCorrection({
   id,
   matchup,
@@ -27,6 +36,7 @@ export function PickCorrection({
   odds,
   units,
   result,
+  eventStartsAt,
 }: {
   id: string;
   matchup: string;
@@ -37,8 +47,11 @@ export function PickCorrection({
   /** Not editable — the stake is what the capper risked. Here to price the win. */
   units: number;
   result: PickResult;
+  /** ISO. Correctable because until now a wrong kick-off could not be fixed. */
+  eventStartsAt: string;
 }) {
   const router = useRouter();
+  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -48,6 +61,12 @@ export function PickCorrection({
     playerName: playerName ?? "",
     linePoint: linePoint === null ? "" : String(linePoint),
     odds: String(odds),
+    // <input type="datetime-local"> wants "YYYY-MM-DDTHH:mm" with no zone and
+    // reads it as the admin's local clock, so the stored instant is converted
+    // into their zone here and back out of it on save. Showing them UTC in a
+    // control labelled with their own timezone is how a twelve-hour slip got
+    // in in the first place.
+    eventStartsAt: toLocalInput(new Date(eventStartsAt)),
   });
 
   // What the pick is worth at the price in the box, recomputed as it is typed.
@@ -73,6 +92,9 @@ export function PickCorrection({
         playerName: form.playerName.trim() || null,
         linePoint: form.linePoint.trim() === "" ? null : Number(form.linePoint),
         odds: Number(form.odds),
+        // new Date("YYYY-MM-DDTHH:mm") with no zone is read as local time,
+        // which is what the control meant, and toISOString sends the instant.
+        eventStartsAt: new Date(form.eventStartsAt).toISOString(),
       }),
     });
     setBusy(false);
@@ -135,6 +157,19 @@ export function PickCorrection({
             value={form.odds}
             onChange={(v) => setForm({ ...form, odds: v })}
           />
+          <div>
+            <label className="block text-xs font-medium text-muted">Kick-off</label>
+            <input
+              type="datetime-local"
+              value={form.eventStartsAt}
+              onChange={(e) => setForm({ ...form, eventStartsAt: e.target.value })}
+              className="mt-1 w-full rounded-lg border border-border bg-surface-raised px-3 py-2 text-sm outline-none focus:border-accent"
+            />
+            <p className="mt-1 text-[11px] text-muted">
+              In your own timezone ({tz}). If this game is on the odds board, the board&rsquo;s
+              start time is used instead of whatever is typed here.
+            </p>
+          </div>
 
           {/* The consequence of the price, stated before it is saved. A graded
               pick is the case that matters: changing the odds on it moves the
