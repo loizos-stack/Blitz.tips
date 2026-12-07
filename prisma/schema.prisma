@@ -1983,6 +1983,60 @@ model Team {
 /// kept from the user agent, because mail scanners fetch every link in a
 /// message on arrival and a campaign whose clicks are mostly machines would
 /// otherwise read as a runaway success.
+/// What Resend tells us happened to an email after we handed it over.
+///
+/// The app sends through Resend and then knows nothing: a hard bounce, a spam
+/// complaint and a silent delivery all look identical from here. That is the
+/// gap this closes, and it is also why the list of contacts drifts — addresses
+/// that stopped existing stay on it, because nothing ever said so.
+///
+/// Only Resend can report these, only by webhook, and only from the moment the
+/// webhook exists. There is no back-fill: an event that fired before this
+/// table did is simply gone. That is the reason to turn it on early even if
+/// nothing reads it yet.
+model EmailEvent {
+  id String @id @default(cuid())
+
+  /// Svix's message id, which is the idempotency key. Resend retries a
+  /// webhook it could not deliver, so the same event arrives more than once;
+  /// unique here means a retry is a no-op rather than a double count.
+  svixId String @unique
+
+  /// "email.sent", "email.delivered", "email.opened", "email.clicked",
+  /// "email.bounced", "email.complained", "email.delivery_delayed".
+  /// Stored as sent rather than as an enum: a new Resend event type should
+  /// land in the table and be ignored, not fail the webhook and get retried
+  /// forever.
+  type String
+
+  /// Lowercased recipient. The join key for everything, because an event can
+  /// arrive for an address the app has no user row for — which is exactly the
+  /// case for a list imported into Resend from somewhere else.
+  email String
+
+  /// Resend's own id for the message, when the payload carries one.
+  resendEmailId String?
+  subject       String?
+
+  /// Bounces only: "hard" or "soft". The difference decides whether the
+  /// address is dead or was merely busy, and suppressing a soft bounce would
+  /// throw away a working subscriber.
+  bounceType String?
+  /// The provider's wording, kept for the admin to read when a number looks
+  /// wrong.
+  detail String?
+
+  /// When Resend says it happened, not when we stored it.
+  occurredAt DateTime
+  createdAt  DateTime @default(now())
+
+  /// "everything that ever happened to this address".
+  @@index([email, type])
+  /// The stats panel: counts of one event type over a window.
+  @@index([type, occurredAt])
+  @@index([occurredAt])
+}
+
 model EmailClick {
   id String @id @default(cuid())
 
