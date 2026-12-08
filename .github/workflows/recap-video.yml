@@ -157,13 +157,24 @@ jobs:
           CRON_SECRET: ${{ secrets.CRON_SECRET }}
           SITE_URL: ${{ secrets.SITE_URL || 'https://blitz.tips' }}
         run: |
+          # The key separates its handles with "+", and a bare "+" in a query
+          # string means a space. Sent raw, "2026-12-01_2026-12-07+alice+bob"
+          # arrives as "2026-12-01_2026-12-07 alice bob", which splits into no
+          # handles and a period the server rejects:
+          #   HTTP 400 — A ?date=YYYY-MM-DD (or YYYY-MM-DD_YYYY-MM-DD …)
+          # It only bites a narrowed render, which is why a plain whole-day
+          # recap uploaded fine for months. Everything else in the key is
+          # [0-9a-z_-], so escaping the "+" is the whole job.
+          DATE_KEY='${{ steps.fetch.outputs.date }}'
+          DATE_PARAM=${DATE_KEY//+/%2B}
+
           http_status=$(curl -sS -o upload.json -w '%{http_code}' \
             --max-time 120 \
             -X POST \
             -H "Authorization: Bearer $CRON_SECRET" \
             -H "Content-Type: video/mp4" \
             --data-binary @recap.mp4 \
-            "$SITE_URL/api/cron/recap?date=${{ steps.fetch.outputs.date }}")
+            "$SITE_URL/api/cron/recap?date=$DATE_PARAM")
 
           echo "HTTP $http_status"
           cat upload.json
@@ -217,8 +228,14 @@ jobs:
           fi
 
       # Kept on the run as well, so a failed upload does not mean a lost render.
+      #
+      # always() is what makes that sentence true. Without it this step
+      # inherits the default "only if nothing has failed", so the one case it
+      # exists for — the upload failing with a good video already rendered —
+      # was exactly the case where it did not run. A 270-frame render was
+      # thrown away that way.
       - name: Keep a copy on the run
-        if: steps.render.outputs.skipped != 'true'
+        if: always() && steps.render.conclusion == 'success' && steps.render.outputs.skipped != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: ${{ steps.fetch.outputs.mode }}-${{ steps.fetch.outputs.date }}
