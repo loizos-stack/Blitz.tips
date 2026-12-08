@@ -13,3 +13,12 @@ export function isSubscriptionActive(
   if (sub.stripeSubscriptionId) return true;
   return Boolean(sub.currentPeriodEnd && sub.currentPeriodEnd > new Date());
 }
+
+/**
+ * Stripe statuses that mean "this customer already has this subscription".
+ *
+ * `trialing` is in here and that is the point: the duplicate that prompted
+ * this was two trials of the same handicapper, five minutes apart, neither of
+ * which had taken a penny yet.
+ */
+export const LIVE_STRIPE_STATUSES = ["trialing", "active", "past_due", "unpaid"] as const;
