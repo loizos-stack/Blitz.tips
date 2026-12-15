@@ -1,5 +1,6 @@
 import "server-only";
 import { createHmac, timingSafeEqual } from "crypto";
+import { Prisma } from "@prisma/client";
 
 /**
  * Verifying and reading Resend's webhooks.
@@ -130,4 +131,49 @@ export function parseResendEvent(body: unknown): ParsedEmailEvent | null {
     detail,
     occurredAt: Number.isNaN(occurredAt.getTime()) ? new Date() : occurredAt,
   };
+}
+
+/**
+ * Whether a failure to record an event is worth having Resend send again.
+ *
+ * The route answers 200 to almost everything on purpose, because a payload it
+ * cannot read would otherwise be redelivered for a day to no benefit. That
+ * rule was applied too widely: it also swallowed the database being briefly
+ * busy, which is the one failure a retry actually fixes. On 2026-12-15 a
+ * broadcast fired about fifty events in ten seconds, each one its own lambda,
+ * and they exhausted the connection pool:
+ *
+ *   Timed out fetching a new connection from the connection pool
+ *   (timeout: 10, connection limit: 3)
+ *
+ * Every one answered 200, so Resend recorded them as delivered and never sent
+ * them again. Fifty events are simply gone, and nothing can reconstruct them,
+ * which is the whole reason this endpoint exists.
+ *
+ * Retrying these is safe, which is not generally true of retried writes. The
+ * row is keyed by svixId with skipDuplicates, so a redelivery that already
+ * landed inserts nothing. That is what makes P1017 safe to include here when
+ * `prisma.ts` deliberately excludes it from its own retry: there the worry is
+ * a write running twice, and here a second write cannot do anything.
+ *
+ * P2024 is NOT added to the client-wide retry in `prisma.ts` instead. Holding
+ * a lambda open to wait for a pool that is already exhausted makes the
+ * exhaustion worse; handing the event back to Resend spreads the load out
+ * over its backoff, which is exactly what is wanted.
+ */
+const RETRYABLE_DB_CODES = new Set([
+  "P1001", // can't reach the database server
+  "P1002", // reached it, connection timed out
+  "P1017", // server closed the connection
+  "P2024", // timed out fetching a connection from the pool
+]);
+
+export function isRetryableWriteFailure(error: unknown): boolean {
+  if (error instanceof Prisma.PrismaClientInitializationError) return true;
+  if (error instanceof Prisma.PrismaClientKnownRequestError) {
+    return RETRYABLE_DB_CODES.has(error.code);
+  }
+  // Anything else — a payload that will not parse, a field this code does not
+  // understand — fails the same way however many times it is sent.
+  return false;
 }

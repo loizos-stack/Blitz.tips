@@ -1,6 +1,10 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { verifyResendSignature, parseResendEvent } from "@/lib/resend-webhook";
+import {
+  verifyResendSignature,
+  parseResendEvent,
+  isRetryableWriteFailure,
+} from "@/lib/resend-webhook";
 
 export const dynamic = "force-dynamic";
 
@@ -20,12 +24,21 @@ export const dynamic = "force-dynamic";
  * webhook that fired at the time, so every day without this endpoint is a day
  * of list health that cannot be reconstructed.
  *
- * ## Always 200 once the signature checks out
+ * ## 200 for a payload we cannot read, 503 for a database that is busy
  *
  * A non-2xx makes Resend retry, so a payload this code cannot read must not
- * fail: an unknown event type, a missing field or a database hiccup would
- * otherwise have Resend redelivering the same broken event for a day. Only a
- * bad signature is refused, and that one is worth refusing loudly.
+ * fail: an unknown event type or a missing field would otherwise have Resend
+ * redelivering the same broken event for a day to no benefit.
+ *
+ * "A database hiccup" used to be lumped in with those, and that was wrong. It
+ * is the one failure where retrying is the entire remedy, and swallowing it
+ * loses the event for good — which this endpoint exists to prevent. A send
+ * fires dozens of events at once, each its own lambda, and they can exhaust
+ * the connection pool; those come back as 503 so Resend sends them again on
+ * its own backoff. See isRetryableWriteFailure for why that is safe here.
+ *
+ * A bad signature is refused loudly, and that one is never retried into
+ * working.
  */
 export async function POST(request: Request) {
   // The exact bytes that were signed. Parsing and re-serialising changes key
@@ -90,9 +103,23 @@ export async function POST(request: Request) {
 
     return NextResponse.json({ ok: true, stored: count });
   } catch (e) {
-    // Deliberately 200. Resend has done its job; the failure is ours, and
-    // making it retry a payload we cannot read helps nobody.
-    console.error(`[resend-webhook] ${svixId}: ${e instanceof Error ? e.message : e}`);
+    const message = e instanceof Error ? e.message : String(e);
+
+    if (isRetryableWriteFailure(e)) {
+      // Hand it back. The event is real and readable; only our side was
+      // momentarily unable to store it, and Resend keeps trying for about a
+      // day. Retry-After keeps a burst from coming straight back at a pool
+      // that has not recovered yet.
+      console.error(`[resend-webhook] ${svixId}: ${message} — returning 503 so Resend retries`);
+      return NextResponse.json(
+        { error: "could not store the event; please retry" },
+        { status: 503, headers: { "Retry-After": "30" } }
+      );
+    }
+
+    // 200. Resend has done its job and this payload will fail identically
+    // however many times it is sent.
+    console.error(`[resend-webhook] ${svixId}: ${message}`);
     return NextResponse.json({ ok: true, stored: 0 });
   }
 }
