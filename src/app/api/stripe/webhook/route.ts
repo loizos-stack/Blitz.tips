@@ -32,7 +32,16 @@ function mapStatus(status: Stripe.Subscription.Status): SubscriptionStatus {
 async function syncSubscription(subscription: Stripe.Subscription) {
   const subscriberId = subscription.metadata?.subscriberId;
   const handicapperId = subscription.metadata?.handicapperId;
-  if (!subscriberId || !handicapperId) return;
+  if (!subscriberId || !handicapperId) {
+    // A live Stripe subscription that cannot be bound to an account here. The
+    // customer is being billed and has no access, so this is the opposite of
+    // routine — but it returns 200 either way, because retrying will not add
+    // the metadata back.
+    console.error(
+      `[stripe-webhook] ${subscription.id}: no subscriberId/handicapperId in metadata; nothing recorded`
+    );
+    return;
+  }
 
   const periodEndUnix = subscription.items.data[0]?.current_period_end;
 
@@ -303,6 +312,9 @@ async function recordPlatformEarning(invoice: Stripe.Invoice) {
 
 export async function POST(request: Request) {
   if (!webhookSecret) {
+    // Named, not silent. This route used to refuse requests without saying so
+    // anywhere, which meant a misconfiguration looked exactly like no traffic.
+    console.error("[stripe-webhook] rejected: STRIPE_WEBHOOK_SECRET is not set");
     return NextResponse.json({ error: "Webhook secret not configured" }, { status: 500 });
   }
 
@@ -311,11 +323,27 @@ export async function POST(request: Request) {
 
   let event: Stripe.Event;
   try {
-    if (!signature) throw new Error("Missing signature");
+    if (!signature) throw new Error("no stripe-signature header");
     event = stripe.webhooks.constructEvent(payload, signature, webhookSecret);
-  } catch {
+  } catch (e) {
+    // The reason matters, because the two causes need opposite fixes. No header
+    // at all means something other than Stripe is posting here; a signature
+    // that will not verify means the secret in this environment belongs to a
+    // different endpoint than the one Stripe is sending from.
+    console.error(
+      `[stripe-webhook] rejected: ${e instanceof Error ? e.message : e}` +
+        ` (signature header ${signature ? "present" : "absent"})`
+    );
     return NextResponse.json({ error: "Invalid signature" }, { status: 400 });
   }
+
+  // One line per accepted event. On 2026-12-16 a customer's paid subscription
+  // never reached the database and there was no way to tell, from this side,
+  // whether the event had arrived and done nothing or had never been sent at
+  // all — the destinations were listening to connected accounts rather than
+  // the platform, so nothing was ever delivered. Both look like silence
+  // without this.
+  console.log(`[stripe-webhook] ${event.type} ${event.id}`);
 
   switch (event.type) {
     case "checkout.session.completed": {
