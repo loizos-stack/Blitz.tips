@@ -67,14 +67,47 @@ function splitKeepingSeparator(matchup: string): { left: string; sep: string; ri
   return null;
 }
 
+/**
+ * Names a matcher should not resolve on its own, decided by hand.
+ *
+ * Each of these is a real name in the data that `suggestTeam` correctly
+ * refuses: an abbreviation is not a misspelling, and no edit budget tight
+ * enough to be safe will ever carry "Fener" to "Fenerbahçe" — under one loose
+ * enough to try, half the league becomes a candidate for the other half. The
+ * answer comes from knowing the competition, so it is written down here rather
+ * than inferred, and it is in the diff where it can be argued with.
+ *
+ * Keyed by sport and by the normalized form, so case and punctuation variants
+ * land on the same entry. The sport matters more than it looks: "Milano" is
+ * unambiguous in a EuroLeague basketball fixture and anything but in a soccer
+ * one, where it could be either Milan club.
+ */
+const HAND_REVIEWED: Partial<Record<PickSport, Record<string, string>>> = {
+  NBA: {
+    // EuroLeague fixtures are filed under NBA — the odds feed has no key for
+    // them, so every one of these was typed by hand.
+    fener: "Fenerbahçe",
+    "fenerbache istambul": "Fenerbahçe",
+    milano: "Olimpia Milano",
+    // "vs. " typed into the away-team field, so it became part of the name.
+    "vs paris basketball": "Paris Basketball",
+  },
+};
+
 type Verdict =
   | { kind: "known" }
   | { kind: "fix"; to: string; distance: number }
   | { kind: "prefix"; to: string; distance: number }
   | { kind: "stuck" };
 
-function judge(side: string, teams: readonly KnownTeam[]): Verdict {
+function judge(side: string, teams: readonly KnownTeam[], sport: PickSport): Verdict {
   if (!side.trim()) return { kind: "stuck" };
+
+  // Before the matcher, not after: these are names it is right to refuse, so
+  // asking it first would only ever return nothing.
+  const reviewed = HAND_REVIEWED[sport]?.[normalizeTeam(side)];
+  if (reviewed && reviewed !== side) return { kind: "fix", to: reviewed, distance: 0 };
+
   if (isKnownTeam(side, teams)) return { kind: "known" };
 
   const suggestion = suggestTeam(side, teams);
@@ -132,7 +165,7 @@ for (const pick of picks) {
   }
 
   const sides = [parts.left, parts.right] as const;
-  const verdicts = sides.map((s) => judge(s, teams));
+  const verdicts = sides.map((s) => judge(s, teams, pick.sport));
   const next = sides.map((side, i) => {
     const v = verdicts[i]!;
     if (v.kind === "fix") return v.to;
