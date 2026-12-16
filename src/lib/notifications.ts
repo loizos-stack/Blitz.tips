@@ -351,3 +351,149 @@ function newPickEmailHtml(name: string, body: string, path: string, unsubscribeH
     `,
   });
 }
+
+export interface NewSubscriberInput {
+  handicapper: { id: string; userId: string; handle: string; displayName: string };
+  subscriberId: string;
+  /** Set on a trial. It converts or lapses on a date, so it is not a sale yet. */
+  trialEndsAt?: Date | null;
+  /** Comped access is given, not bought, and must never read as a sale. */
+  comped?: boolean;
+}
+
+/**
+ * Tell a handicapper that someone now has access to their premium picks.
+ *
+ * The sale was already announced — to the admins. `notifyAdmins` has fired on
+ * every new subscription since the feature shipped, so the platform knew and
+ * the person who earned it did not: a handicapper's only clue was the
+ * Subscribers number on their dashboard quietly going up, with no idea when or
+ * who. This is the half that was missing.
+ *
+ * ## It names a person, not an address
+ *
+ * The admin alert carries the customer's email because an admin may have to
+ * contact them or refund them. A handicapper needs neither, so they get the
+ * username or display name and nothing else. Handing every seller their
+ * buyers' email addresses is a different product with a different privacy
+ * notice, and it cannot be taken back once sent.
+ *
+ * ## Three kinds of news, worded as three kinds
+ *
+ * A paid subscription, a free trial and a comped grant all end with a row in
+ * the same table, and saying "new subscriber" for all three would tell a
+ * handicapper they had earned money when sometimes nobody paid. A trial says
+ * it is a trial; a comp says Blitz granted it.
+ *
+ * Best-effort, like its siblings, and for a sharper reason: this runs inside
+ * the Stripe webhook. If it threw, the webhook would 500, Stripe would retry,
+ * and a notification failure would turn into a subscription that activates
+ * twice-over or not at all. Access is the product; telling someone about it is
+ * not worth risking it.
+ */
+export async function notifyNewSubscriber({
+  handicapper,
+  subscriberId,
+  trialEndsAt,
+  comped,
+}: NewSubscriberInput): Promise<void> {
+  try {
+    const [owner, subscriber] = await Promise.all([
+      prisma.user.findUnique({
+        where: { id: handicapper.userId },
+        select: {
+          id: true, email: true, emailVerified: true,
+          notifyEmail: true, notifyPush: true,
+          notifyTelegram: true, telegramChatId: true,
+          notifyDiscord: true, discordUserId: true,
+        },
+      }),
+      prisma.user.findUnique({
+        where: { id: subscriberId },
+        select: { name: true, username: true },
+      }),
+    ]);
+    if (!owner) return;
+
+    // Never the email address. A display name is missing on plenty of accounts
+    // and a username on the older ones, so there has to be a last resort that
+    // still reads like a person.
+    const who = subscriber?.username
+      ? `@${subscriber.username}`
+      : subscriber?.name?.trim() || "A subscriber";
+
+    const url = "/dashboard/handicapper";
+    const title = comped
+      ? `${who} was given access to your picks`
+      : trialEndsAt
+        ? `${who} started a free trial of your picks`
+        : `${who} subscribed to your picks`;
+    const body = comped
+      ? "Blitz.tips granted this access, so there is no payment attached to it."
+      : trialEndsAt
+        ? `The trial runs until ${trialEndsAt.toISOString().slice(0, 10)}, then converts unless they cancel.`
+        : "They can now see your premium picks. Your dashboard has the running total.";
+
+    await prisma.notification.create({
+      data: {
+        userId: owner.id,
+        type: comped ? "subscription.comped" : trialEndsAt ? "subscription.trial" : "subscription.new",
+        title,
+        body,
+        url,
+        handicapperId: handicapper.id,
+      },
+    });
+
+    // Email, unlike a settled pick: one sale is news, and a handicapper gets
+    // few enough of these that it will not train them to filter the address.
+    if (owner.notifyEmail && owner.emailVerified && owner.email) {
+      await sendEmail({
+        to: owner.email,
+        subject: title,
+        text: `${title}\n\n${body}\n\n${SITE_URL}${url}`,
+        html: emailWrapper({
+          preheader: body,
+          bodyHtml:
+            `<h1 style="margin:0 0 12px;font-size:20px;line-height:1.3;color:#13161c;">${escapeHtml(title)}</h1>` +
+            `<p style="margin:0 0 22px;color:#6b7280;font-size:14px;">${escapeHtml(body)}</p>` +
+            emailLinkPill(`${SITE_URL}${url}`, "Open your dashboard"),
+          unsubscribeUrl: unsubscribeUrl(owner.id),
+        }),
+        listUnsubscribeUrl: unsubscribePostUrl(owner.id),
+      });
+    }
+
+    if (owner.notifyPush) {
+      const subscriptions = await prisma.pushSubscription.findMany({ where: { userId: owner.id } });
+      await Promise.allSettled(
+        subscriptions.map(async (s) => {
+          const { gone } = await sendPush(
+            { endpoint: s.endpoint, p256dh: s.p256dh, auth: s.auth },
+            { title, body, url }
+          );
+          if (gone) await prisma.pushSubscription.delete({ where: { id: s.id } }).catch(() => null);
+        })
+      );
+    }
+
+    if (owner.notifyTelegram && owner.telegramChatId) {
+      const { gone } = await sendTelegram(
+        owner.telegramChatId,
+        `<b>${escapeHtml(title)}</b>\n${escapeHtml(body)}\n${SITE_URL}${url}`
+      );
+      if (gone) {
+        await prisma.user.update({ where: { id: owner.id }, data: { telegramChatId: null } }).catch(() => null);
+      }
+    }
+
+    if (owner.notifyDiscord && owner.discordUserId) {
+      const { gone } = await sendDiscordDM(owner.discordUserId, `**${title}**\n${body}\n${SITE_URL}${url}`);
+      if (gone) {
+        await prisma.user.update({ where: { id: owner.id }, data: { discordUserId: null } }).catch(() => null);
+      }
+    }
+  } catch (e) {
+    console.error("notifyNewSubscriber failed:", e);
+  }
+}

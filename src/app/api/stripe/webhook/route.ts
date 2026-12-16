@@ -4,6 +4,7 @@ import { stripe } from "@/lib/stripe";
 import { prisma } from "@/lib/prisma";
 import { logActivity } from "@/lib/audit";
 import { notifyAdmins } from "@/lib/admin-alerts";
+import { notifyNewSubscriber } from "@/lib/notifications";
 import type { BillingInterval, BillingIntervalPass, HandicapperPlan, SubscriptionStatus } from "@prisma/client";
 import { priceCurrencyOf, splitCents, subscriptionIdFromInvoice } from "@/lib/platform-collect";
 import { formatDateTime } from "@/lib/date-format";
@@ -126,7 +127,16 @@ async function syncSubscription(subscription: Stripe.Subscription) {
       prisma.user.findUnique({ where: { id: subscriberId }, select: { email: true, name: true } }),
       prisma.handicapperProfile.findUnique({
         where: { id: handicapperId },
-        select: { handle: true, monthlyPriceCents: true, priceCurrency: true },
+        // userId and displayName are for the handicapper's own notification;
+        // the rest is for the admin alert.
+        select: {
+          id: true,
+          userId: true,
+          handle: true,
+          displayName: true,
+          monthlyPriceCents: true,
+          priceCurrency: true,
+        },
       }),
     ]);
     await notifyAdmins({
@@ -157,6 +167,21 @@ async function syncSubscription(subscription: Stripe.Subscription) {
       ],
       path: "/admin/subscriptions",
     });
+
+    // The same news to the person who earned it. Admins have been told about
+    // every sale since this shipped; the handicapper was not told about any.
+    if (handicapper) {
+      await notifyNewSubscriber({
+        handicapper: {
+          id: handicapper.id,
+          userId: handicapper.userId,
+          handle: handicapper.handle,
+          displayName: handicapper.displayName,
+        },
+        subscriberId,
+        trialEndsAt,
+      });
+    }
   }
 }
 

@@ -1,6 +1,7 @@
 import "server-only";
 import { prisma } from "@/lib/prisma";
 import { PASS_DAYS } from "@/lib/nowpayments";
+import { notifyNewSubscriber } from "@/lib/notifications";
 import type { BillingIntervalPass } from "@prisma/client";
 
 /**
@@ -58,6 +59,21 @@ export async function grantAccessPass({
       cancelAtPeriodEnd: true,
     },
   });
+
+  // Only a new one is news. `existing` is read above to decide what the pass
+  // extends from, and it answers this too: topping up an unexpired pass is the
+  // same person carrying on, not a second sale, and a handicapper who sells
+  // weekly passes would otherwise be told they had a new subscriber every week
+  // by the same buyer.
+  if (existing?.status !== "ACTIVE") {
+    const handicapper = await prisma.handicapperProfile.findUnique({
+      where: { id: handicapperId },
+      select: { id: true, userId: true, handle: true, displayName: true },
+    });
+    if (handicapper) {
+      await notifyNewSubscriber({ handicapper, subscriberId });
+    }
+  }
 
   return currentPeriodEnd;
 }
