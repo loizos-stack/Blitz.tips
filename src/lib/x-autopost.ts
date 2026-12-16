@@ -218,18 +218,46 @@ export async function announceContextFor(handicapperId: string): Promise<Announc
   };
 }
 
+
+/**
+ * Why a post did not happen.
+ *
+ * Every gate below used to return in silence, so "the autoposter is on and
+ * nothing is tweeting" had no evidence behind it at all — six reasons, one
+ * symptom, nothing in the logs. Worse, a tweet that was ATTEMPTED and refused
+ * by X is recorded in XPost with ok:false and also logged nothing, because
+ * postTweet returns its failures rather than throwing.
+ *
+ * Deliberately one line each and deliberately not warnings: a Free
+ * handicapper's tip being skipped is the gate working, not a fault. The point
+ * is that the next person asking "why didn't that post" can answer it.
+ */
+function skipped(kind: "pick" | "win", id: string, reason: string): void {
+  console.log(`[x] ${kind} ${id} not posted: ${reason}`);
+}
+
 export async function announcePickToX(pick: PickAnnouncement): Promise<void> {
   try {
-    if (!xConfigured()) return;
+    if (!xConfigured()) return skipped("pick", pick.id, "X_CLIENT_ID / X_CLIENT_SECRET are not set");
 
     const config = await getXAutopostConfig();
-    if (!config.enabled) return;
+    if (!config.enabled) return skipped("pick", pick.id, "autoposting is switched off in Admin -> X");
 
     const ctx = await announceContextFor(pick.handicapper.id);
-    if (!ctx.allowed) return;
+    if (!ctx.allowed) {
+      return skipped("pick", pick.id, `@${pick.handicapper.handle} is not on an active Silver or Gold plan`);
+    }
 
     const text = composePickPost(pick, config.premium, ctx.xHandle);
-    if (!text) return;
+    if (!text) {
+      return skipped(
+        "pick",
+        pick.id,
+        pick.isPremium && !config.premium
+          ? "it is premium and premium autoposting is off"
+          : "there was nothing publishable within the character limit"
+      );
+    }
 
     // Already posted. The fan-out that calls this runs after the response and
     // can be retried; a duplicate on a brand account is the one mistake here
@@ -237,7 +265,7 @@ export async function announcePickToX(pick: PickAnnouncement): Promise<void> {
     const already = await prisma.xPost.count({
       where: { source: { in: [...TIP_SOURCES] }, text: { contains: `/p/${pick.id}` } },
     });
-    if (already > 0) return;
+    if (already > 0) return skipped("pick", pick.id, "it has already been posted");
 
     if ((await postedToday()) >= config.dailyCap) {
       console.warn(`[x] autopost daily cap of ${config.dailyCap} reached; skipping pick ${pick.id}`);
@@ -245,6 +273,14 @@ export async function announcePickToX(pick: PickAnnouncement): Promise<void> {
     }
 
     const result = await postTweet({ text });
+
+    // postTweet reports failure by returning it, never by throwing, so the
+    // catch below has never once seen a refused tweet. Every one was filed in
+    // XPost with ok:false and announced nowhere — which is how "X stopped
+    // posting" came to look identical to "X was never asked to post".
+    if (!result.ok) {
+      console.error(`[x] post failed: ${result.error ?? "no reason given"}`);
+    }
 
     await prisma.xPost
       .create({
@@ -311,16 +347,18 @@ export function composeWinPost(pick: WinAnnouncement, xHandle: string | null = n
  */
 export async function announceWinToX(pick: WinAnnouncement): Promise<void> {
   try {
-    if (!xConfigured()) return;
+    if (!xConfigured()) return skipped("win", pick.id, "X_CLIENT_ID / X_CLIENT_SECRET are not set");
 
     const config = await getXAutopostConfig();
-    if (!config.enabled) return;
+    if (!config.enabled) return skipped("win", pick.id, "autoposting is switched off in Admin -> X");
 
     const ctx = await announceContextFor(pick.handicapper.id);
-    if (!ctx.allowed) return;
+    if (!ctx.allowed) {
+      return skipped("win", pick.id, "the handicapper is not on an active Silver or Gold plan");
+    }
 
     const text = composeWinPost(pick, ctx.xHandle);
-    if (!text) return;
+    if (!text) return skipped("win", pick.id, "there was nothing publishable within the character limit");
 
     // Scoped to the win source: the tip post for this same pick carries the
     // same link, and counting it here would mean a tip that was announced can
@@ -328,7 +366,7 @@ export async function announceWinToX(pick: WinAnnouncement): Promise<void> {
     const already = await prisma.xPost.count({
       where: { source: WIN_SOURCE, text: { contains: `/p/${pick.id}` } },
     });
-    if (already > 0) return;
+    if (already > 0) return skipped("win", pick.id, "it has already been posted");
 
     if ((await postedToday()) >= config.dailyCap) {
       console.warn(`[x] autopost daily cap of ${config.dailyCap} reached; skipping win ${pick.id}`);
@@ -336,6 +374,14 @@ export async function announceWinToX(pick: WinAnnouncement): Promise<void> {
     }
 
     const result = await postTweet({ text });
+
+    // postTweet reports failure by returning it, never by throwing, so the
+    // catch below has never once seen a refused tweet. Every one was filed in
+    // XPost with ok:false and announced nowhere — which is how "X stopped
+    // posting" came to look identical to "X was never asked to post".
+    if (!result.ok) {
+      console.error(`[x] post failed: ${result.error ?? "no reason given"}`);
+    }
 
     await prisma.xPost
       .create({
