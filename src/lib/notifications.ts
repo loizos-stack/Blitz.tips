@@ -359,6 +359,86 @@ export interface NewSubscriberInput {
   trialEndsAt?: Date | null;
   /** Comped access is given, not bought, and must never read as a sale. */
   comped?: boolean;
+  /** When the access currently runs to, for the customer's confirmation. */
+  periodEnd?: Date | null;
+}
+
+/** "15 January 2027" — the only date format either email needs. */
+function longDate(d: Date): string {
+  return new Intl.DateTimeFormat("en-GB", {
+    day: "numeric",
+    month: "long",
+    year: "numeric",
+    timeZone: "UTC",
+  }).format(d);
+}
+
+/**
+ * The receipt the customer never got.
+ *
+ * Someone would pay for a handicapper and hear nothing from us at all. Stripe
+ * emails its own receipt, which proves money moved and says nothing about what
+ * they bought or where to find it — so the one message that answers "did that
+ * work, and what do I do now" did not exist.
+ *
+ * Transactional, so it goes out regardless of the notifyEmail preference and
+ * carries no unsubscribe line. That is the rule email-template.ts already
+ * states and the admin mailer already follows: unsubscribing turns off
+ * announcements, it is not a request to stop being told what you just bought.
+ * It is not gated on a verified address either — they have paid, and a receipt
+ * withheld until they click a link is a support ticket waiting to happen.
+ *
+ * It quotes no price. Interval and currency vary per handicapper and Stripe's
+ * own receipt already carries the exact amount; repeating it here is a second
+ * place to get it wrong, in the one email where being wrong is worst.
+ */
+async function emailSubscriptionConfirmation({
+  subscriber,
+  handicapper,
+  trialEndsAt,
+  comped,
+  periodEnd,
+}: {
+  subscriber: { email: string | null };
+  handicapper: { handle: string; displayName: string };
+  trialEndsAt?: Date | null;
+  comped?: boolean;
+  periodEnd?: Date | null;
+}): Promise<void> {
+  if (!subscriber.email) return;
+
+  const who = handicapper.displayName;
+  const url = `/handicappers/${handicapper.handle}`;
+  const subject = comped
+    ? `You've been given access to ${who}`
+    : trialEndsAt
+      ? `Your free trial of ${who} has started`
+      : `You're subscribed to ${who}`;
+
+  const ends = trialEndsAt ?? periodEnd ?? null;
+  const line = comped
+    ? `Blitz.tips has given you access to ${escapeHtml(who)}'s premium tips${ends ? `, until ${longDate(ends)}` : ""}.`
+    : trialEndsAt
+      ? `Your free trial of ${escapeHtml(who)}'s premium tips runs until ${longDate(trialEndsAt)}, then continues unless you cancel.`
+      : `You can now see every premium tip ${escapeHtml(who)} posts${ends ? `. Your access runs until ${longDate(ends)} and renews automatically` : ""}.`;
+
+  await sendEmail({
+    to: subscriber.email,
+    subject,
+    text: `${subject}\n\n${line.replace(/<[^>]+>/g, "")}\n\n${SITE_URL}${url}\n\n` +
+      `Manage or cancel any time from your account: ${SITE_URL}/account`,
+    html: emailWrapper({
+      preheader: `Your access to ${who} is live.`,
+      bodyHtml:
+        `<h1 style="margin:0 0 12px;font-size:20px;line-height:1.3;color:#13161c;">${escapeHtml(subject)}</h1>` +
+        `<p style="margin:0 0 20px;color:#13161c;font-size:15px;">${line}</p>` +
+        emailLinkPill(`${SITE_URL}${url}`, `See ${who}'s tips`) +
+        `<p style="margin:22px 0 0;color:#9ca3af;font-size:12px;line-height:1.6;">` +
+        `You can manage or cancel this any time from <a href="${SITE_URL}/account" style="color:#9ca3af;">your account</a>.` +
+        `${comped ? "" : " A receipt for the payment comes separately from our payment provider."}` +
+        `</p>`,
+    }),
+  });
 }
 
 /**
@@ -396,6 +476,7 @@ export async function notifyNewSubscriber({
   subscriberId,
   trialEndsAt,
   comped,
+  periodEnd,
 }: NewSubscriberInput): Promise<void> {
   try {
     const [owner, subscriber] = await Promise.all([
@@ -410,9 +491,27 @@ export async function notifyNewSubscriber({
       }),
       prisma.user.findUnique({
         where: { id: subscriberId },
-        select: { name: true, username: true },
+        select: { name: true, username: true, email: true },
       }),
     ]);
+
+    // The customer's own confirmation, first and in its own try/catch: it is
+    // the half they paid for, and a handicapper's push subscription going
+    // stale must not be what stops a buyer hearing that their money worked.
+    if (subscriber) {
+      try {
+        await emailSubscriptionConfirmation({
+          subscriber,
+          handicapper,
+          trialEndsAt,
+          comped,
+          periodEnd,
+        });
+      } catch (e) {
+        console.error("subscription confirmation email failed:", e);
+      }
+    }
+
     if (!owner) return;
 
     // Never the email address. A display name is missing on plenty of accounts

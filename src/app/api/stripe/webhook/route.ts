@@ -189,6 +189,7 @@ async function syncSubscription(subscription: Stripe.Subscription) {
         },
         subscriberId,
         trialEndsAt,
+        periodEnd: periodEndUnix ? new Date(periodEndUnix * 1000) : null,
       });
     }
   }

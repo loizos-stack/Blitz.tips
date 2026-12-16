@@ -71,7 +71,7 @@ export async function grantAccessPass({
       select: { id: true, userId: true, handle: true, displayName: true },
     });
     if (handicapper) {
-      await notifyNewSubscriber({ handicapper, subscriberId });
+      await notifyNewSubscriber({ handicapper, subscriberId, periodEnd: currentPeriodEnd });
     }
   }
 

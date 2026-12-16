@@ -79,7 +79,12 @@ export async function POST(request: Request) {
   // Told as a grant, not a sale: the financials tab already leaves comps out
   // of revenue, and the handicapper's notification has to agree with that.
   if (before?.status !== "ACTIVE") {
-    await notifyNewSubscriber({ handicapper, subscriberId: user.id, comped: true });
+    await notifyNewSubscriber({
+      handicapper,
+      subscriberId: user.id,
+      comped: true,
+      periodEnd: currentPeriodEnd,
+    });
   }
 
   return NextResponse.json({ ok: true, message: `Subscribed ${user.email} to @${handicapper.handle}` });
