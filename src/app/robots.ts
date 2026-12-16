@@ -37,6 +37,18 @@ export default function robots(): MetadataRoute.Robots {
         "/handicappers?",
         "/handicappers/*?",
         "/blog?",
+
+        // The homepage has the same filter links, and was missed when the
+        // rules above were written. A 50-page audit of this site spent 21 of
+        // those pages on "/?find=NFL", "/?find=gold", "/?sport=NBA" and the
+        // rest of the permutations — 42% of the crawl re-reading one page —
+        // and then hit its limit with 135 URLs never reached. On a domain this
+        // young, with no backlinks to earn more crawl budget, that is the
+        // whole problem.
+        //
+        // "/?" matches only URLs carrying a query string, so "/" itself still
+        // gets crawled. Same literal-"?" behaviour the note above relies on.
+        "/?",
       ],
     },
     sitemap: `${base}/sitemap.xml`,

@@ -182,7 +182,19 @@ export async function POST(request: Request) {
       ...(trialDays ? { trial_period_days: trialDays } : {}),
     },
     metadata: { subscriberId: session.user.id, handicapperId: handicapper.id },
-    success_url: `${appUrl}/handicappers/${handicapper.handle}?subscribed=1`,
+    // The profile page turns these into a GA4 `purchase` event, so organic
+    // search can finally be credited with revenue instead of sessions alone.
+    //
+    // Stripe substitutes {CHECKOUT_SESSION_ID}; it is the transaction id GA4
+    // de-duplicates on, so a refresh of the receipt page does not count twice.
+    // The amount rides along because only this route knows which interval was
+    // bought. A visitor could edit it in their address bar and corrupt their
+    // own analytics row — every client-side analytics figure carries that
+    // caveat — but nothing on the money path reads it back.
+    success_url:
+      `${appUrl}/handicappers/${handicapper.handle}` +
+      `?subscribed=1&cs={CHECKOUT_SESSION_ID}` +
+      `&amt=${packageCents(handicapper, interval)}&cur=${handicapper.priceCurrency}`,
     cancel_url: `${appUrl}/handicappers/${handicapper.handle}`,
   });
 

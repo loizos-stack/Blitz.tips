@@ -16,6 +16,7 @@ import { PickCard } from "@/components/pick-card";
 import { sportsbookForVisitor } from "@/lib/sportsbooks";
 import { PaginatedTrackRecord } from "@/components/paginated-track-record";
 import { SubscribeButton } from "@/components/subscribe-button";
+import { PurchaseEvent } from "@/components/purchase-event";
 import { FollowButton } from "@/components/follow-button";
 import { SocialLinks } from "@/components/social-links";
 import { Avatar } from "@/components/avatar";
@@ -88,7 +89,16 @@ export default async function HandicapperProfilePage({
   searchParams,
 }: {
   params: Promise<{ handle: string }>;
-  searchParams: Promise<{ sport?: string; period?: string }>;
+  searchParams: Promise<{
+    sport?: string;
+    period?: string;
+    // Receipt params set by Stripe's success_url. Read once, reported to
+    // GA4 as a purchase, then stripped from the URL client-side.
+    subscribed?: string;
+    cs?: string;
+    amt?: string;
+    cur?: string;
+  }>;
 }) {
   const { handle } = await params;
   const query = await searchParams;
@@ -307,8 +317,28 @@ export default async function HandicapperProfilePage({
 
   const profileOrder = resolveSectionOrder("profile", await getSetting(DASHBOARD_ORDER_SETTING.profile));
 
+  // Just back from a successful card checkout. Needs the amount as well as
+  // the session id, so a purchase with no value never reaches GA4.
+  const purchase =
+    query.subscribed === "1" && query.cs && query.amt && Number.isFinite(Number(query.amt))
+      ? {
+          transactionId: query.cs,
+          valueCents: Number(query.amt),
+          currency: query.cur || "USD",
+        }
+      : null;
+
   return (
     <div>
+      {purchase && (
+        <PurchaseEvent
+          transactionId={purchase.transactionId}
+          valueCents={purchase.valueCents}
+          currency={purchase.currency}
+          handle={handicapper.handle}
+          displayName={handicapper.displayName}
+        />
+      )}
       {!handicapper.suspendedAt && (
         <>
           <HandicapperJsonLd
