@@ -50,5 +50,6 @@ export async function GET() {
     connectEnabled,
     connectError,
     webhookSecretConfigured: Boolean(process.env.STRIPE_WEBHOOK_SECRET),
+    connectWebhookSecretConfigured: Boolean(process.env.STRIPE_CONNECT_WEBHOOK_SECRET),
   });
 }

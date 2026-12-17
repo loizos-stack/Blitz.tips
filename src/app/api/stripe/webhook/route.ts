@@ -9,7 +9,36 @@ import type { BillingInterval, BillingIntervalPass, HandicapperPlan, Subscriptio
 import { priceCurrencyOf, splitCents, subscriptionIdFromInvoice } from "@/lib/platform-collect";
 import { formatDateTime } from "@/lib/date-format";
 
-const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET;
+// Two Stripe endpoints post to this route and each signs with its own secret:
+// the platform endpoint, which carries checkout and subscription events, and
+// the Connect application endpoint, which is the only one that can carry
+// account.updated for connected accounts. A single secret can only ever verify
+// one of them; the other's deliveries then fail signature verification for
+// good, silently apart from this route's own rejection log. So every secret
+// that is configured gets tried, and a payload is refused only when none of
+// them matches.
+const webhookSecrets: string[] = [
+  process.env.STRIPE_WEBHOOK_SECRET,
+  process.env.STRIPE_CONNECT_WEBHOOK_SECRET,
+].filter((secret): secret is string => Boolean(secret));
+
+/**
+ * Verify against each configured secret in turn. Stripe gives no way to tell
+ * which endpoint a delivery came from before the signature is checked, so the
+ * only way to serve both endpoints on one URL is to try them all. Throws the
+ * last verification error, so the caller still logs a real Stripe message.
+ */
+function constructEventFromAnySecret(payload: string, signature: string): Stripe.Event {
+  let lastError: unknown = new Error("no webhook secret is configured");
+  for (const secret of webhookSecrets) {
+    try {
+      return stripe.webhooks.constructEvent(payload, signature, secret);
+    } catch (e) {
+      lastError = e;
+    }
+  }
+  throw lastError;
+}
 
 function mapStatus(status: Stripe.Subscription.Status): SubscriptionStatus {
   switch (status) {
@@ -312,7 +341,7 @@ async function recordPlatformEarning(invoice: Stripe.Invoice) {
 }
 
 export async function POST(request: Request) {
-  if (!webhookSecret) {
+  if (webhookSecrets.length === 0) {
     // Named, not silent. This route used to refuse requests without saying so
     // anywhere, which meant a misconfiguration looked exactly like no traffic.
     console.error("[stripe-webhook] rejected: STRIPE_WEBHOOK_SECRET is not set");
@@ -325,15 +354,18 @@ export async function POST(request: Request) {
   let event: Stripe.Event;
   try {
     if (!signature) throw new Error("no stripe-signature header");
-    event = stripe.webhooks.constructEvent(payload, signature, webhookSecret);
+    event = constructEventFromAnySecret(payload, signature);
   } catch (e) {
     // The reason matters, because the two causes need opposite fixes. No header
     // at all means something other than Stripe is posting here; a signature
-    // that will not verify means the secret in this environment belongs to a
-    // different endpoint than the one Stripe is sending from.
+    // that will not verify after every configured secret has been tried means
+    // Stripe is sending from an endpoint whose secret this environment does not
+    // hold. The count is logged because "1 secret tried" on a Connect delivery
+    // is the whole diagnosis.
     console.error(
       `[stripe-webhook] rejected: ${e instanceof Error ? e.message : e}` +
-        ` (signature header ${signature ? "present" : "absent"})`
+        ` (signature header ${signature ? "present" : "absent"},` +
+        ` ${webhookSecrets.length} secret${webhookSecrets.length === 1 ? "" : "s"} tried)`
     );
     return NextResponse.json({ error: "Invalid signature" }, { status: 400 });
   }

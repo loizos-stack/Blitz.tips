@@ -109,6 +109,13 @@ stripe listen --forward-to localhost:3000/api/stripe/webhook
 
 Copy the printed webhook signing secret into `STRIPE_WEBHOOK_SECRET`.
 
+If a second Stripe endpoint also posts to `/api/stripe/webhook` — a Connect
+application endpoint, which is the only kind that receives `account.updated`
+for connected accounts — put its signing secret in
+`STRIPE_CONNECT_WEBHOOK_SECRET`. Each endpoint signs with its own secret, so
+without the second one every delivery from it fails signature verification and
+`stripeAccountReady` stops tracking onboarding.
+
 ## Project layout
 
 ```
