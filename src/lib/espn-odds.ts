@@ -69,6 +69,10 @@ const ESPN_SOCCER_LEAGUES: { path: string; oddsKey: string }[] = [
   { path: "por.1", oddsKey: "soccer_portugal_primeira_liga" },
   { path: "tur.1", oddsKey: "soccer_turkey_super_league" },
   { path: "arg.1", oddsKey: "soccer_argentina_primera_division" },
+  // Appended rather than slotted next to esp.1, because the cup ranks below
+  // the league the way the domestic cups do in SOCCER_LEAGUE_PRIORITY, and
+  // because inserting mid-list would shift what a narrowed board keeps.
+  { path: "esp.copa_del_rey", oddsKey: "soccer_spain_copa_del_rey" },
 ];
 
 /**

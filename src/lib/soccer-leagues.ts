@@ -47,6 +47,7 @@ const LEAGUES: Record<string, SoccerLeagueMeta> = {
   // Spain
   soccer_spain_la_liga: { country: "Spain", code: "es", league: "LaLiga", rank: 2 },
   soccer_spain_segunda_division: { country: "Spain", code: "es", league: "LaLiga 2", rank: 2 },
+  soccer_spain_copa_del_rey: { country: "Spain", code: "es", league: "Copa del Rey", rank: 2 },
 
   // Italy
   soccer_italy_serie_a: { country: "Italy", code: "it", league: "Serie A", rank: 3 },
