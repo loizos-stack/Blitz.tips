@@ -65,3 +65,57 @@ export function normalizeSocialUrl(input: unknown): string | null {
   }
   return url.toString();
 }
+
+/**
+ * Reserved first path segments on x.com that are not someone's profile.
+ *
+ * A profile URL and a link to a tweet, a search or the login page all have the
+ * same shape, so without this "https://x.com/i/status/123" would be read as
+ * the handle "i".
+ */
+const X_RESERVED = new Set([
+  "i", "home", "explore", "search", "settings", "messages", "notifications",
+  "compose", "intent", "share", "login", "signup", "about", "tos", "privacy",
+  "hashtag", "status", "statuses",
+]);
+
+/**
+ * The X username from a profile URL, without the leading "@", or null.
+ *
+ * This exists so a post can tag a handicapper, and the reason it is strict is
+ * that the alternative is worse than not tagging at all. The Blitz handle and
+ * the X handle are different things — nothing makes a handicapper register the
+ * same name on both — so deriving "@someone" from the site handle would, often
+ * enough, tag a stranger who has nothing to do with the tip and cannot make it
+ * stop. Null here means the post names them without an @, which is merely less
+ * useful.
+ *
+ * Accepts the shapes people actually paste: x.com and twitter.com, with or
+ * without www or a scheme, a trailing slash, a query string, or a stray "@".
+ */
+export function xHandleFromUrl(url: string | null | undefined): string | null {
+  const raw = url?.trim();
+  if (!raw) return null;
+
+  let parsed: URL;
+  try {
+    parsed = new URL(/^https?:\/\//i.test(raw) ? raw : `https://${raw}`);
+  } catch {
+    return null;
+  }
+
+  const host = parsed.hostname.toLowerCase().replace(/^www\./, "");
+  if (host !== "x.com" && host !== "twitter.com") return null;
+
+  const [first, ...rest] = parsed.pathname.split("/").filter(Boolean);
+  // A profile URL has exactly one segment. Anything deeper is a tweet, a list
+  // or a settings page, and its first segment is not a username.
+  if (!first || rest.length > 0) return null;
+
+  const handle = first.replace(/^@/, "");
+  // X's own rule: letters, digits and underscore, at most 15 characters.
+  if (!/^[A-Za-z0-9_]{1,15}$/.test(handle)) return null;
+  if (X_RESERVED.has(handle.toLowerCase())) return null;
+
+  return handle;
+}

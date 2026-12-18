@@ -3,7 +3,8 @@
 import { useState } from "react";
 import { Check } from "lucide-react";
 import { PLAN_DEFINITIONS, PLAN_BUTTON_STYLES } from "@/lib/plans";
-import { formatCents, cn } from "@/lib/utils";
+import { cn } from "@/lib/utils";
+import { Money } from "@/components/currency";
 import type { BillingInterval, HandicapperPlan } from "@prisma/client";
 
 const PLAN_ORDER: HandicapperPlan[] = ["FREE", "SILVER", "GOLD"];
@@ -70,7 +71,7 @@ export function PlanPicker({
                   {plan === "GOLD" && <span className="text-gold">★</span>}
                 </p>
                 <p className="mt-1 text-3xl font-bold">
-                  {priceCents ? formatCents(priceCents) : "$0"}
+                  <Money cents={priceCents ?? 0} currency="USD" />
                   <span className="text-base font-normal text-muted">
                     {priceCents ? `/${interval === "ANNUAL" ? "yr" : "mo"}` : ""}
                   </span>
