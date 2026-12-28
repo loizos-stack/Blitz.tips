@@ -13,6 +13,9 @@ import { Stars } from "@/components/stars";
 import { HandicapperJsonLd, BreadcrumbJsonLd } from "@/components/json-ld";
 import { StatCard } from "@/components/stat-card";
 import { PickCard } from "@/components/pick-card";
+import { AdSlot } from "@/components/ad-slot";
+import { getActiveAds } from "@/lib/ad-slots";
+import { interleaveAds } from "@/lib/ads";
 import { sportsbookForVisitor } from "@/lib/sportsbooks";
 import { PaginatedTrackRecord } from "@/components/paginated-track-record";
 import { SubscribeButton } from "@/components/subscribe-button";
@@ -153,6 +156,7 @@ export default async function HandicapperProfilePage({
   const unlocked = isOwner || isSubscribed || (await canBypassPickPaywall());
     const book = await sportsbookForVisitor();
   const allPicks = await enrichPickCrests(handicapper.picksList);
+  const ads = await getActiveAds();
 
   // --- Sport and period filters over the record.
   //
@@ -269,21 +273,26 @@ export default async function HandicapperProfilePage({
           </span>
         </h2>
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {pendingPicks.map((pick) => {
-            // Redacted here, not in the card. A locked pick's real matchup,
-            // selection and price must never reach the browser at all — the
-            // card used to receive them and merely blur them, which hid
-            // nothing from view-source.
-            const locked = isPickLocked(pick, unlocked);
-            return (
-              <PickCard
-                key={pick.id}
-                pick={locked ? redactLockedPick(pick) : pick}
-                locked={locked}
-                book={book}
-              />
-            );
-          })}
+          {interleaveAds(
+            pendingPicks.map((pick) => {
+              // Redacted here, not in the card. A locked pick's real matchup,
+              // selection and price must never reach the browser at all — the
+              // card used to receive them and merely blur them, which hid
+              // nothing from view-source.
+              const locked = isPickLocked(pick, unlocked);
+              return (
+                <PickCard
+                  key={pick.id}
+                  pick={locked ? redactLockedPick(pick) : pick}
+                  locked={locked}
+                  book={book}
+                />
+              );
+            }),
+            ads.creatives,
+            (ad, key) => <AdSlot key={key} ad={ad} className="col-span-full" />,
+            ads.maxPerList
+          )}
         </div>
       </>
     ),
@@ -309,7 +318,12 @@ export default async function HandicapperProfilePage({
               : "No settled picks yet — see the pending tips above."}
           </p>
         ) : (
-          <PaginatedTrackRecord picks={settledPicks} unlocked={unlocked} />
+          <PaginatedTrackRecord
+            picks={settledPicks}
+            unlocked={unlocked}
+            ads={ads.creatives}
+            maxAds={ads.maxPerList}
+          />
         )}
       </>
     ),

@@ -12,6 +12,7 @@ import {
   Mail,
   Tag,
   Megaphone,
+  RectangleHorizontal,
   Image as ImageIcon,
   Film,
   Settings,
@@ -57,6 +58,7 @@ const ICONS: Record<AdminPermission, React.ReactNode> = {
   emails: <Mail className="h-3.5 w-3.5" />,
   promos: <Tag className="h-3.5 w-3.5" />,
   ads: <Megaphone className="h-3.5 w-3.5" />,
+  adSlots: <RectangleHorizontal className="h-3.5 w-3.5" />,
   telegram: <SocialIcon platform="telegram" className="h-3.5 w-3.5" />,
   x: <SocialIcon platform="x" className="h-3.5 w-3.5" />,
   // No brand glyph: this one tab covers two services, so Instagram's mark

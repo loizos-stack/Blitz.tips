@@ -11,6 +11,9 @@ import {
   ACTIVE_WITHIN_DAYS,
 } from "@/lib/handicappers";
 import { HandicapperCard } from "@/components/handicapper-card";
+import { AdSlot } from "@/components/ad-slot";
+import { getActiveAds } from "@/lib/ad-slots";
+import { interleaveAds } from "@/lib/ads";
 import { HandicapperFinder } from "@/components/handicapper-finder";
 import { HandicapperReveal } from "@/components/handicapper-reveal";
 import { HomeBoard, HomeBoardSkeleton } from "@/components/home-board";
@@ -50,6 +53,10 @@ export default async function Home({
   // Only the directory is awaited here. The odds board — the one slow,
   // third-party-dependent thing on this page — streams in separately below.
   const handicappers = await listHandicapperDirectory();
+
+  // House ads for the slots between cards. Cached and tagged, so this is a
+  // cache read on all but the first request after a change in the panel.
+  const ads = await getActiveAds();
 
   // The "Find a Handicapper" finder: sport chips are the major sports offered by
   // at least one handicapper; the list is filtered/sorted by the active chip.
@@ -177,9 +184,14 @@ export default async function Home({
               <HandicapperCard key={h.id} handicapper={h} />
             ))}
           >
-            {activeHandicappers.map((h) => (
-              <HandicapperCard key={h.id} handicapper={h} />
-            ))}
+            {interleaveAds(
+              activeHandicappers.map((h) => <HandicapperCard key={h.id} handicapper={h} />),
+              ads.creatives,
+              // col-span-full so the banner sits between two rows of cards
+              // rather than taking one card's cell and leaving a hole.
+              (ad, key) => <AdSlot key={key} ad={ad} className="col-span-full" />,
+              ads.maxPerList
+            )}
           </HandicapperReveal>
         )}
         </div>

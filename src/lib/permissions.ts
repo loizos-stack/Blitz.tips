@@ -32,6 +32,7 @@ export type AdminPermission =
   | "emails"
   | "promos"
   | "ads"
+  | "adSlots"
   | "telegram"
   | "x"
   | "meta"
@@ -70,6 +71,10 @@ export const ADMIN_PERMISSIONS: PermissionDef[] = [
   { key: "emails", label: "Emails", href: "/admin/emails", description: "Send mass email to users and handicappers" },
   { key: "promos", label: "Promos", href: "/admin/promos", description: "Create and manage promo codes" },
   { key: "ads", label: "Ads", href: "/admin/ads", description: "Create and track Meta (Facebook/Instagram) ad campaigns" },
+  // Distinct from "Ads" above, and the labels have to stay distinct too:
+  // that one spends money advertising this site elsewhere, this one earns
+  // money showing other people's ads here.
+  { key: "adSlots", label: "Ad slots", href: "/admin/ad-slots", description: "Paste ad code to show between the cards on the homepage and handicapper pages" },
   { key: "telegram", label: "Telegram", href: "/admin/telegram", description: "Broadcast to Telegram channels and log ad spend from networks with no API" },
   { key: "x", label: "X", href: "/admin/x", description: "Post to the connected X (Twitter) account and manage the connection" },
   { key: "meta", label: "Facebook & Instagram", href: "/admin/meta", description: "Publish to the Facebook Page and the Instagram account" },

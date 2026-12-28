@@ -19,6 +19,9 @@ import {
 } from "@/lib/handicappers";
 import { PERIODS, isPeriodKey, periodLabel, periodWindow, type PeriodKey } from "@/lib/stat-periods";
 import { HandicapperCard } from "@/components/handicapper-card";
+import { AdSlot } from "@/components/ad-slot";
+import { getActiveAds } from "@/lib/ad-slots";
+import { interleaveAds } from "@/lib/ads";
 import { SportFilterSelect } from "@/components/sport-filter-select";
 import { SPORT_LABELS, cn } from "@/lib/utils";
 import type { PickSport } from "@prisma/client";
@@ -110,6 +113,8 @@ export default async function HandicappersPage({
   const handicappers = window
     ? await listHandicapperSummariesInWindow(window.start, window.end)
     : await listHandicapperSummaries();
+
+  const ads = await getActiveAds();
 
   let list = sportFilter ? handicappers.filter((h) => h.sports.includes(sportFilter)) : handicappers;
   if (view.filter) list = list.filter(view.filter);
@@ -204,9 +209,12 @@ export default async function HandicappersPage({
         </div>
       ) : (
         <div className="mt-8 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {sorted.map((h) => (
-            <HandicapperCard key={h.id} handicapper={h} />
-          ))}
+          {interleaveAds(
+            sorted.map((h) => <HandicapperCard key={h.id} handicapper={h} />),
+            ads.creatives,
+            (ad, key) => <AdSlot key={key} ad={ad} className="col-span-full" />,
+            ads.maxPerList
+          )}
         </div>
       )}
     </div>
