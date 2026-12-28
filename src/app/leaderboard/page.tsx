@@ -10,6 +10,7 @@ import {
   History,
   ListChecks,
   CalendarRange,
+  Crosshair,
   Infinity,
   type LucideIcon,
 } from "lucide-react";
@@ -22,6 +23,7 @@ import { Avatar } from "@/components/avatar";
 import { SportFilterSelect } from "@/components/sport-filter-select";
 import { PlanBadge } from "@/components/plan-badge";
 import { formatStreak } from "@/lib/analytics";
+import { MIN_CLV_SAMPLE } from "@/lib/clv";
 import { SPORT_LABELS } from "@/lib/utils";
 import { cn } from "@/lib/utils";
 import { siteUrl } from "@/lib/site";
@@ -80,12 +82,65 @@ type View = {
   iconClass: string;
   value: (h: HandicapperSummary) => number;
   filter?: (h: HandicapperSummary) => boolean;
+  /**
+   * Rate-based views only: how many decided picks before the rate is ranked at
+   * face value. Rows below it keep their real numbers but sort beneath every
+   * qualified row, so a 3-0 start cannot outrank a long winning record.
+   */
+  minSample?: number;
+  /** Shown under the pills when the view is active, to explain its rule. */
+  note?: string;
 };
+
+/**
+ * How many decided picks a rate needs before it ranks at face value.
+ *
+ * A win rate or ROI off a handful of picks is not a measurement, and this board
+ * is the first thing a buyer sees. Ten is deliberately lower than the twenty
+ * CLV asks for: CLV is a claim the site makes about skill, whereas win rate is
+ * a fact about a record that only needs enough sample not to be noise — and a
+ * threshold high enough to empty the seven-day board would just hide the
+ * question rather than answer it.
+ *
+ * The codebase already works this way elsewhere: hotHandicappers requires
+ * settled picks before ranking by ROI, and the contest marks entries below
+ * `minPicks` as not yet qualified rather than ranking them.
+ */
+const MIN_RATE_SAMPLE = 10;
+
+/** Decided picks (wins + losses) — pushes are not evidence either way. */
+const decidedCount = (h: HandicapperSummary) => h.stats.wins + h.stats.losses;
 
 const VIEWS: Record<string, View> = {
   units: { label: "Net units", Icon: Coins, iconClass: "text-accent", value: (h) => h.stats.unitsNet },
-  winRate: { label: "Win rate", Icon: Percent, iconClass: "text-sky-500", value: (h) => h.stats.winRate ?? -Infinity },
-  roi: { label: "ROI", Icon: TrendingUp, iconClass: "text-teal-500", value: (h) => h.stats.roi ?? -Infinity },
+  winRate: {
+    label: "Win rate",
+    Icon: Percent,
+    iconClass: "text-sky-500",
+    value: (h) => h.stats.winRate ?? -Infinity,
+    minSample: MIN_RATE_SAMPLE,
+    note: `Ranked on win rate. Handicappers with fewer than ${MIN_RATE_SAMPLE} decided picks are listed below the ranked rows — a rate off a handful of picks is not a measurement.`,
+  },
+  roi: {
+    label: "ROI",
+    Icon: TrendingUp,
+    iconClass: "text-teal-500",
+    value: (h) => h.stats.roi ?? -Infinity,
+    minSample: MIN_RATE_SAMPLE,
+    note: `Ranked on ROI. Handicappers with fewer than ${MIN_RATE_SAMPLE} decided picks are listed below the ranked rows — a return off a handful of picks is not a measurement.`,
+  },
+  // Closing line value: the one metric a capper cannot produce by choosing
+  // which results to show, because the closing price is not theirs to choose.
+  // Everyone sits below the sample threshold until the clv-capture job runs —
+  // the empty state below says so rather than reading as "nobody qualifies".
+  clv: {
+    label: "Beat the close",
+    Icon: Crosshair,
+    iconClass: "text-emerald-500",
+    value: (h) => h.clv.averageClv ?? -Infinity,
+    filter: (h) => h.clv.measured >= MIN_CLV_SAMPLE,
+    note: `Average closing line value, over handicappers with at least ${MIN_CLV_SAMPLE} picks whose closing price was captured. Taking a better number than the market's final price is evidence of an edge whether the pick won or lost.`,
+  },
   streak: { label: "Streak", Icon: Flame, iconClass: "text-orange-500", value: (h) => h.currentStreak },
   l10: { label: "L10", Icon: History, iconClass: "text-violet-500", value: (h) => h.last10Stats.unitsNet },
   picks: { label: "Picks made", Icon: ListChecks, iconClass: "text-muted", value: (h) => h.stats.totalPicks },
@@ -107,6 +162,18 @@ const VIEWS: Record<string, View> = {
     filter: (h) => h.plan === "SILVER" && h.planStatus === "ACTIVE",
   },
 };
+
+/**
+ * The row grid, with and without the CLV column.
+ *
+ * Written out in full rather than composed, because Tailwind only ships classes
+ * it can see as literal text — an interpolated track list compiles to nothing
+ * and the table silently loses its columns. The CLV column is added only on the
+ * CLV view: ten tracks is tight even at `lg`, and a column that reads "—" for
+ * everyone is worse than no column on the eight views that don't rank by it.
+ */
+const GRID_LG = "lg:grid-cols-[3rem_1fr_5rem_5rem_5rem_5rem_4.5rem_4.5rem_4.5rem]";
+const GRID_LG_CLV = "lg:grid-cols-[3rem_1fr_5rem_5rem_5rem_5rem_4.5rem_4.5rem_4.5rem_5rem]";
 
 const VIEW_KEYS = Object.keys(VIEWS);
 // Everyone, best net units first. Net units rather than ROI for the same
@@ -161,7 +228,18 @@ export default async function LeaderboardPage({
   if (view.filter) list = list.filter(view.filter);
 
   // Rank strictly by the active view's metric — no featured-first pinning.
-  const sorted = [...list].sort((a, b) => view.value(b) - view.value(a));
+  //
+  // On a rate view, qualified rows come first as a block and unqualified ones
+  // follow, each block sorted by the metric. Demoting rather than hiding is the
+  // same choice the contest makes for entries under `minPicks`: a capper five
+  // picks into a good run still appears, just not above a settled record.
+  const min = view.minSample;
+  const qualifies = (h: HandicapperSummary) => min === undefined || decidedCount(h) >= min;
+  const sorted = [...list].sort(
+    (a, b) => Number(qualifies(b)) - Number(qualifies(a)) || view.value(b) - view.value(a)
+  );
+  const unrankedCount = min === undefined ? 0 : sorted.filter((h) => !qualifies(h)).length;
+  const showClv = viewKey === "clv";
 
   return (
     <div className="relative overflow-hidden">
@@ -219,6 +297,16 @@ export default async function LeaderboardPage({
         })}
       </div>
 
+      {/* The active view's rule, where it has one. A board that quietly demotes
+          or excludes rows owes the reader the reason — without this the CLV
+          view in particular reads as broken rather than as waiting for data. */}
+      {view.note && (
+        <p className="mb-6 -mt-3 max-w-3xl text-xs text-muted">
+          {view.note}
+          {unrankedCount > 0 && ` ${unrankedCount} listed below the ranked rows.`}
+        </p>
+      )}
+
       {/* Period on its own row: it answers a different question from the metric
           pills above it, and reading them as one list suggested they were
           alternatives rather than combinable. */}
@@ -251,7 +339,12 @@ export default async function LeaderboardPage({
       </div>
 
       <div className="card overflow-hidden">
-        <div className="hidden gap-4 border-b border-border px-5 py-3 text-xs font-medium uppercase tracking-wide text-muted md:grid md:grid-cols-[3rem_1fr_6rem_6rem_6rem_6rem] lg:grid-cols-[3rem_1fr_5rem_5rem_5rem_5rem_4.5rem_4.5rem_4.5rem]">
+        <div
+          className={cn(
+            "hidden gap-4 border-b border-border px-5 py-3 text-xs font-medium uppercase tracking-wide text-muted md:grid md:grid-cols-[3rem_1fr_6rem_6rem_6rem_6rem]",
+            showClv ? GRID_LG_CLV : GRID_LG
+          )}
+        >
           <span>#</span>
           <span>Handicapper</span>
           <span className="text-right">Record</span>
@@ -261,12 +354,18 @@ export default async function LeaderboardPage({
           <span className="hidden text-right lg:block">Streak</span>
           <span className="hidden text-right lg:block">L10</span>
           <span className="hidden text-right lg:block">Picks</span>
+          {showClv && <span className="hidden text-right lg:block">CLV</span>}
         </div>
         {sorted.length === 0 ? (
           <p className="p-8 text-center text-muted">
-            {period === "all"
-              ? "No handicappers match this filter yet."
-              : `Nobody has a settled pick in ${periodLabel(period).toLowerCase()} matching this filter.`}
+            {/* The CLV board is empty for a different reason from every other
+                filter: the closing prices are not being collected. Saying so
+                keeps it from reading as "no handicapper beats the close". */}
+            {showClv
+              ? `Nobody has ${MIN_CLV_SAMPLE} picks with a recorded closing price yet, so there is nothing to rank here. This board fills in as closing prices are collected.`
+              : period === "all"
+                ? "No handicappers match this filter yet."
+                : `Nobody has a settled pick in ${periodLabel(period).toLowerCase()} matching this filter.`}
           </p>
         ) : (
           sorted.map((h, i) => {
@@ -274,7 +373,10 @@ export default async function LeaderboardPage({
             <Link
               key={h.id}
               href={`/handicappers/${h.handle}`}
-              className="grid grid-cols-[2rem_1fr_auto] items-center gap-3 border-b border-border px-5 py-4 last:border-b-0 hover:bg-surface-raised/60 md:grid-cols-[3rem_1fr_6rem_6rem_6rem_6rem] md:gap-4 lg:grid-cols-[3rem_1fr_5rem_5rem_5rem_5rem_4.5rem_4.5rem_4.5rem]"
+              className={cn(
+                "grid grid-cols-[2rem_1fr_auto] items-center gap-3 border-b border-border px-5 py-4 last:border-b-0 hover:bg-surface-raised/60 md:grid-cols-[3rem_1fr_6rem_6rem_6rem_6rem] md:gap-4",
+                showClv ? GRID_LG_CLV : GRID_LG
+              )}
             >
               <span className="text-sm font-bold text-muted">#{i + 1}</span>
               <div className="flex min-w-0 items-center gap-3">
@@ -320,6 +422,18 @@ export default async function LeaderboardPage({
                 {h.last10Stats.totalPicks > 0 ? h.last10Stats.record : "—"}
               </span>
               <span className="hidden text-right tabular-nums text-muted lg:block">{h.stats.totalPicks}</span>
+              {showClv && (
+                <span
+                  className={cn(
+                    "hidden text-right font-semibold tabular-nums lg:block",
+                    (h.clv.averageClv ?? 0) > 0 ? "text-accent" : "text-muted"
+                  )}
+                >
+                  {h.clv.averageClv === null
+                    ? "—"
+                    : `${h.clv.averageClv > 0 ? "+" : ""}${h.clv.averageClv.toFixed(2)}%`}
+                </span>
+              )}
             </Link>
           );
           })

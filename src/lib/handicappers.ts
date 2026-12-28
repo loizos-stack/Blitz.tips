@@ -4,6 +4,7 @@ import { prisma } from "@/lib/prisma";
 import { computeStats, type HandicapperStats } from "@/lib/odds";
 import { currentStreakFrom, isDecided, isSettled, pickDate } from "@/lib/analytics";
 import { isFeaturedHandicapper } from "@/lib/plans";
+import { summarizeClv, type ClvSummary } from "@/lib/clv";
 import { SPORT_LABELS } from "@/lib/utils";
 import type { HandicapperProfile, Pick as PickModel, Review, ParlayLeg, PickSport } from "@prisma/client";
 
@@ -25,6 +26,15 @@ export type HandicapperSummary = HandicapperProfile & {
   reviewsCount: number;
   /** Mean approved rating (1 decimal), or null when there are none. */
   reviewsAverage: number | null;
+  /**
+   * Closing line value over the same picks the stats are built from.
+   *
+   * Carried on the summary so listing pages can rank by it without re-reading
+   * picks. `measured` is 0 for everyone until the clv-capture job runs — see
+   * the note on MIN_CLV_SAMPLE in @/lib/clv and the route's own comment about
+   * why it ships unscheduled.
+   */
+  clv: ClvSummary;
 };
 
 /** Gold handicappers are pinned to the top, per their plan's promised placement; ties broken by the given stat. */
@@ -94,8 +104,12 @@ const APPROVED_REVIEW_RATINGS = {
  * The only pick columns a summary is derived from.
  *
  * `odds`/`units`/`result` feed computeStats, `sport` feeds sportsFromPicks,
- * `createdAt` picks out the 30-day window, and `settledAt`/`eventStartsAt` are
- * what pickDate orders the streak and L10 by. Nothing else is read.
+ * `createdAt` picks out the 30-day window, `settledAt`/`eventStartsAt` are
+ * what pickDate orders the streak and L10 by, and `closingOdds` feeds the CLV
+ * summary. Nothing else is read.
+ *
+ * `closingOdds` is a nullable Int, so it is the one cheap column to add here —
+ * the point of this list is to leave out the free text, not every extra field.
  *
  * Selecting them explicitly rather than taking the whole row matters more than
  * it looks. These queries fetch every pick of every handicapper, and the
@@ -116,6 +130,7 @@ const SUMMARY_PICK_COLUMNS = {
   createdAt: true,
   settledAt: true,
   eventStartsAt: true,
+  closingOdds: true,
 } as const;
 
 async function loadHandicapperSummaries(): Promise<HandicapperSummary[]> {
@@ -131,7 +146,13 @@ async function loadHandicapperSummaries(): Promise<HandicapperSummary[]> {
 // Public listing pages (leaderboard, /handicappers) tolerate ~1 min of stat
 // staleness, so cache the whole aggregation. This keeps the heavy full-table
 // scan + per-pick stat computation off the request path — the main TTFB win.
-export const listHandicapperSummaries = unstable_cache(loadHandicapperSummaries, ["handicapper-summaries-v2"], {
+//
+// The key is versioned, and the version is bumped whenever the shape of a
+// summary changes (v3 added `clv`). unstable_cache keys on the arguments and
+// the stringified function, neither of which moves when the change is in
+// toSummary, so without a bump a warm entry from the previous deploy would be
+// served as the new type and every reader of the new field would see undefined.
+export const listHandicapperSummaries = unstable_cache(loadHandicapperSummaries, ["handicapper-summaries-v3"], {
   revalidate: 60,
   tags: ["handicappers"],
 });
@@ -170,7 +191,7 @@ async function loadSummariesInWindow(start: Date, end: Date): Promise<Handicappe
 // irrelevant to a 7-day span.
 export const listHandicapperSummariesInWindow = unstable_cache(
   loadSummariesInWindow,
-  ["handicapper-window-v1"],
+  ["handicapper-window-v2"],
   { revalidate: 60, tags: ["handicappers"] }
 );
 
@@ -433,13 +454,20 @@ export async function listHottestHandicappers({
  * What toSummary needs from a pick — see SUMMARY_PICK_COLUMNS.
  *
  * Declared structurally rather than as the full `PickModel` so the listing
- * queries can select only these seven columns. A caller holding whole pick
+ * queries can select only these eight columns. A caller holding whole pick
  * rows still satisfies it, which is why the directory and profile paths keep
  * working unchanged.
  */
 type SummaryPick = Pick<
   PickModel,
-  "odds" | "units" | "result" | "sport" | "createdAt" | "settledAt" | "eventStartsAt"
+  | "odds"
+  | "units"
+  | "result"
+  | "sport"
+  | "createdAt"
+  | "settledAt"
+  | "eventStartsAt"
+  | "closingOdds"
 >;
 
 function toSummary(
@@ -483,5 +511,10 @@ function toSummary(
     isFeatured: isFeaturedHandicapper(handicapper.plan, handicapper.planStatus),
     reviewsCount,
     reviewsAverage,
+    // Settled picks only, matching the banner on the profile page. A pending
+    // pick can already have a captured close, but counting it here would mean
+    // the row's CLV covered a different set of picks than every other figure
+    // beside it.
+    clv: summarizeClv(settledChronological),
   };
 }
