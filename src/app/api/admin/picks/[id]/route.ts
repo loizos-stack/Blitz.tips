@@ -1,4 +1,4 @@
-import { NextResponse } from "next/server";
+import { NextResponse, after } from "next/server";
 import { revalidateTag } from "next/cache";
 import type { Session } from "next-auth";
 import { prisma } from "@/lib/prisma";
@@ -6,6 +6,7 @@ import { resolveStartTime } from "@/lib/board-start-time";
 import { formatOdds, unitProfit } from "@/lib/odds";
 import { requirePermission } from "@/lib/permissions";
 import { logAdmin } from "@/lib/audit";
+import { notifyPickSettled } from "@/lib/notifications";
 import { correctPickSchema, settlePickSchema } from "@/lib/validations";
 import { resolvePlayer } from "@/lib/player-lookup";
 
@@ -29,7 +30,21 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
     return NextResponse.json({ error: "Invalid result" }, { status: 400 });
   }
 
-  await prisma.pick.update({
+  // Who the pick belongs to, and whether this grade is its first. Read before
+  // the write because the announcement below must fire only on a PENDING →
+  // decided move: this is also the route corrections come through, and a pick
+  // re-graded days later must not be announced twice — a LOSS corrected to a
+  // WIN would otherwise be posted as though it had just won.
+  const before = await prisma.pick.findUnique({
+    where: { id },
+    select: {
+      result: true,
+      handicapper: { select: { id: true, userId: true, handle: true, displayName: true } },
+    },
+  });
+  if (!before) return NextResponse.json({ error: "Pick not found" }, { status: 404 });
+
+  const updated = await prisma.pick.update({
     where: { id },
     data: {
       result: parsed.data.result,
@@ -38,6 +53,28 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
     },
   });
   await logAdmin(session, "pick.settle", "Pick", id, `result=${parsed.data.result}`);
+
+  // The announcement a graded pick gets from its handicapper's own grading and
+  // from the auto-settler. Without it, a pick graded here settled in silence —
+  // no push, no Telegram, no Discord, no win posted to X — while the identical
+  // pick graded by its handicapper told everyone, and grading from Admin is how
+  // a whole slate gets cleared. Sent after the response, like the new-pick
+  // fan-out, so one slow channel cannot hold up the next grade in a sweep.
+  if (before.result === "PENDING") {
+    after(() =>
+      notifyPickSettled({
+        id: updated.id,
+        matchup: updated.matchup,
+        selection: updated.selection,
+        playerName: updated.playerName,
+        odds: updated.odds,
+        units: updated.units,
+        result: updated.result,
+        handicapper: before.handicapper,
+      })
+    );
+  }
+
   return NextResponse.json({ ok: true });
 }
 
