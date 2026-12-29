@@ -54,9 +54,33 @@ export interface TelegramDmResult {
  * one was missing: a slow api.telegram.org would otherwise hold the caller
  * open until the platform kills it. That caller is now sometimes a payment
  * webhook, where a hang means Stripe gets no 200 and retries the event.
+ *
+ * And one retry, because the failure this channel actually suffers is neither a
+ * refusal nor a hang but a dropped connection: twice in eight days a single
+ * follower's new-pick DM was lost to "Couldn't reach Telegram" while the pick
+ * itself saved and graded normally. Nothing tried again, so that message was
+ * simply gone. A connection that fails outright fails in well under a second,
+ * so a second attempt after a brief pause costs almost nothing and turns a lost
+ * notification into a late one.
+ *
+ * Deliberately narrow — only a network fault is retried, and only once:
+ *   - A refusal is Telegram's considered answer (a wrong chat ID, a block), so
+ *     asking again only collects it twice, and the 403 path has to stay prompt
+ *     because the caller drops the dead link on the strength of it.
+ *   - A timeout has already spent the full deadline. Retrying one would double
+ *     the time a payment webhook waits, which is the exact harm the deadline
+ *     was added to prevent.
  */
-export async function sendTelegram(chatId: string, text: string): Promise<TelegramDmResult> {
-  if (!token) return { ok: false, gone: false, error: "TELEGRAM_BOT_TOKEN is not set" };
+const RETRY_PAUSE_MS = 400;
+
+type SendAttempt =
+  | { kind: "ok" }
+  | { kind: "refused"; gone: boolean; error: string }
+  | { kind: "timeout"; error: string }
+  | { kind: "unreachable"; error: string };
+
+/** One attempt, saying nothing: sendTelegram decides what is worth logging. */
+async function sendMessageOnce(chatId: string, text: string): Promise<SendAttempt> {
   try {
     const res = await fetch(`${API_BASE}/bot${token}/sendMessage`, {
       method: "POST",
@@ -65,23 +89,51 @@ export async function sendTelegram(chatId: string, text: string): Promise<Telegr
       signal: AbortSignal.timeout(TEXT_TIMEOUT_MS),
     });
     const json = (await res.json().catch(() => null)) as TelegramApiResponse | null;
-    // 403 = bot blocked by the user; caller should drop the link.
-    const gone = res.status === 403;
     if (!res.ok || !json?.ok) {
-      const error = apiError(json, res.status);
-      // A block is an ordinary outcome the caller handles; anything else is a
-      // misconfiguration somebody needs to see.
-      if (!gone) console.error(`[telegram] sendMessage to ${chatId} refused: ${error}`);
-      return { ok: false, gone, error };
+      // 403 = bot blocked by the user; caller should drop the link.
+      return { kind: "refused", gone: res.status === 403, error: apiError(json, res.status) };
     }
-    return { ok: true, gone: false, error: null };
+    return { kind: "ok" };
   } catch (e) {
-    const error = isTimeout(e)
-      ? `Telegram didn't answer within ${TEXT_TIMEOUT_MS / 1000}s`
-      : "Couldn't reach Telegram";
-    console.error(`[telegram] sendMessage to ${chatId} failed: ${error}`);
-    return { ok: false, gone: false, error };
+    return isTimeout(e)
+      ? { kind: "timeout", error: `Telegram didn't answer within ${TEXT_TIMEOUT_MS / 1000}s` }
+      : { kind: "unreachable", error: "Couldn't reach Telegram" };
   }
+}
+
+function dmResult(attempt: SendAttempt): TelegramDmResult {
+  if (attempt.kind === "ok") return { ok: true, gone: false, error: null };
+  return { ok: false, gone: attempt.kind === "refused" && attempt.gone, error: attempt.error };
+}
+
+export async function sendTelegram(chatId: string, text: string): Promise<TelegramDmResult> {
+  if (!token) return { ok: false, gone: false, error: "TELEGRAM_BOT_TOKEN is not set" };
+
+  let attempt = await sendMessageOnce(chatId, text);
+
+  if (attempt.kind === "unreachable") {
+    const dropped = attempt.error;
+    await new Promise<void>((resolve) => setTimeout(() => resolve(), RETRY_PAUSE_MS));
+    attempt = await sendMessageOnce(chatId, text);
+    // Say so when the retry works. Otherwise the only evidence that this channel
+    // drops connections disappears along with the error it used to log, and a
+    // worsening network reads as perfect health.
+    if (attempt.kind === "ok") {
+      console.warn(`[telegram] sendMessage to ${chatId} succeeded on retry after: ${dropped}`);
+    }
+  }
+
+  // One line per call whether or not it was tried twice, so the shape the logs
+  // are watched for does not change and a retried failure is not counted twice.
+  if (attempt.kind === "refused") {
+    // A block is an ordinary outcome the caller handles; anything else is a
+    // misconfiguration somebody needs to see.
+    if (!attempt.gone) console.error(`[telegram] sendMessage to ${chatId} refused: ${attempt.error}`);
+  } else if (attempt.kind !== "ok") {
+    console.error(`[telegram] sendMessage to ${chatId} failed: ${attempt.error}`);
+  }
+
+  return dmResult(attempt);
 }
 
 // ---------------------------------------------------------- broadcasting ----
