@@ -2,7 +2,8 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { Check, ShieldCheck, Wallet, LineChart, Tags, Trophy, Layers } from "lucide-react";
 import { PLAN_DEFINITIONS, PLAN_BUTTON_STYLES } from "@/lib/plans";
-import { formatCents, cn } from "@/lib/utils";
+import { cn } from "@/lib/utils";
+import { Money } from "@/components/currency";
 import type { HandicapperPlan } from "@prisma/client";
 
 export const metadata: Metadata = {
@@ -154,11 +155,13 @@ export default function PricingPage() {
                     {plan === "GOLD" && <span className="text-gold">★</span>}
                   </p>
                   <p className="mt-3 text-3xl font-bold">
-                    {def.monthlyPriceCents ? formatCents(def.monthlyPriceCents) : "$0"}
+                    <Money cents={def.monthlyPriceCents ?? 0} currency="USD" />
                     <span className="text-sm font-normal text-muted">{def.monthlyPriceCents ? "/mo" : ""}</span>
                   </p>
                   {def.annualPriceCents && (
-                    <p className="mt-1 text-xs text-muted">or {formatCents(def.annualPriceCents)}/yr</p>
+                    <p className="mt-1 text-xs text-muted">
+                      or <Money cents={def.annualPriceCents} currency="USD" suffix="/yr" />
+                    </p>
                   )}
                   <p className="mt-4 text-sm font-medium text-accent">{def.commissionPercent}% commission</p>
                   {plan !== "FREE" && (

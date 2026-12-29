@@ -3,7 +3,8 @@ import { timingSafeEqual } from "crypto";
 import { prisma } from "@/lib/prisma";
 import { sendEmail } from "@/lib/email";
 import { emailWrapper, escapeHtml } from "@/lib/email-template";
-import { ticketIdFromAddresses, ticketRefFromText, parseEmailAddress, stripQuotedReply, htmlToText } from "@/lib/tickets";
+import { ticketIdFromAddresses, ticketRefFromText, parseEmailAddress, stripQuotedReply, htmlToText, ticketReplyAddress } from "@/lib/tickets";
+import { notifyAdmins } from "@/lib/admin-alerts";
 
 export const dynamic = "force-dynamic";
 
@@ -61,6 +62,12 @@ export async function POST(request: Request) {
   let subject = typeof payload.subject === "string" ? payload.subject : "";
   let text = typeof payload.text === "string" ? payload.text : "";
   let html = typeof payload.html === "string" ? payload.html : "";
+  /** The `From:` HEADER, which is the human who wrote it. See below. */
+  let headerFrom = "";
+  let headerName = "";
+  /** Headers that mark a message as machine-generated. */
+  let autoSubmitted = "";
+  let precedence = "";
 
   // If the source forwarded the raw message, parse it for the body (and fill any
   // missing envelope bits). Envelope from/to already provided by the Worker win.
@@ -72,6 +79,16 @@ export async function POST(request: Request) {
       html = html || parsed.html || "";
       subject = subject || parsed.subject || "";
       if (!fromHeader && parsed.from?.address) fromHeader = parsed.from.address;
+      // Kept separately from the envelope sender on purpose. The Worker sends
+      // `message.from`, which is the ENVELOPE sender — and a mailbox that
+      // auto-forwards into here rewrites that to itself. The `From:` header
+      // survives forwarding, so it is the one that names the actual author.
+      headerFrom = parsed.from?.address ?? "";
+      headerName = parsed.from?.name ?? "";
+      const header = (name: string) =>
+        parsed.headers?.find((h) => h.key.toLowerCase() === name)?.value ?? "";
+      autoSubmitted = header("auto-submitted");
+      precedence = header("precedence");
     } catch (err) {
       console.error("[inbound-email] raw MIME parse failed:", err);
     }
@@ -94,16 +111,33 @@ export async function POST(request: Request) {
     const ref = ticketRefFromText(subject, text, htmlToText(html));
     if (ref) ticket = await prisma.ticket.findFirst({ where: { id: { endsWith: ref } } });
   }
-  // 200 even when unmatched, so the sender doesn't retry a message we can't place.
+  // Nothing matched, so this is not a reply — it is somebody writing in for the
+  // first time. That used to be dropped on the floor with a console warning,
+  // which meant mail to support@ or info@ reached nobody unless it happened to
+  // quote a ticket reference. It opens a ticket now, which is the whole point
+  // of pointing those addresses here.
   if (!ticket) {
-    console.warn("[inbound-email] no matching ticket for", recipients, subject);
-    return NextResponse.json({ ok: true });
+    return openTicketFromEmail({
+      headerFrom,
+      headerName,
+      envelopeFrom: fromHeader,
+      subject,
+      text,
+      html,
+      autoSubmitted,
+      precedence,
+      recipients,
+    });
   }
 
-  // Only the ticket's own customer can add to its thread.
+  // Only the ticket's own customer can add to its thread. Either address will
+  // do: the envelope names the sender when mail arrives directly, the header
+  // names them when it was forwarded in.
   const sender = parseEmailAddress(fromHeader);
-  if (sender !== ticket.email.toLowerCase()) {
-    console.warn(`[inbound-email] sender ${sender} != ticket ${ticket.email}; dropping`);
+  const authorAddr = parseEmailAddress(headerFrom || fromHeader);
+  const ticketEmail = ticket.email.toLowerCase();
+  if (sender !== ticketEmail && authorAddr !== ticketEmail) {
+    console.warn(`[inbound-email] sender ${sender}/${authorAddr} != ticket ${ticket.email}; dropping`);
     return NextResponse.json({ ok: true });
   }
 
@@ -135,4 +169,137 @@ export async function POST(request: Request) {
   });
 
   return NextResponse.json({ ok: true });
+}
+
+/**
+ * Someone wrote in for the first time — open a ticket for it.
+ *
+ * What this will NOT open a ticket for, because a catch-all address receives
+ * more than customers: a bounce (null envelope sender), anything marked
+ * `Auto-Submitted` (out-of-office, vacation responders, delivery reports) and
+ * anything sent `Precedence: bulk|junk|list`. Those are machine noise, and a
+ * queue full of them is a queue nobody reads.
+ *
+ * The author is taken from the `From:` HEADER first and the envelope second.
+ * That order matters: the safe way to feed real mail in here is to leave the
+ * support@ mailbox where it is and auto-forward a copy, and forwarding rewrites
+ * the envelope sender to the forwarding mailbox. Trusting the envelope would
+ * file every forwarded ticket under support@blitz.tips itself.
+ */
+async function openTicketFromEmail(input: {
+  headerFrom: string;
+  headerName: string;
+  envelopeFrom: string;
+  subject: string;
+  text: string;
+  html: string;
+  autoSubmitted: string;
+  precedence: string;
+  recipients: string[];
+}) {
+  const { headerFrom, headerName, envelopeFrom, subject, text, html } = input;
+
+  if (input.autoSubmitted && !/^no$/i.test(input.autoSubmitted.trim())) {
+    console.warn("[inbound-email] auto-submitted; not opening a ticket:", subject);
+    return NextResponse.json({ ok: true, skipped: "auto-submitted" });
+  }
+  if (/^(bulk|junk|list)$/i.test(input.precedence.trim())) {
+    console.warn("[inbound-email] bulk precedence; not opening a ticket:", subject);
+    return NextResponse.json({ ok: true, skipped: "bulk" });
+  }
+
+  const email = parseEmailAddress(headerFrom || envelopeFrom);
+  // A bounce carries a null envelope sender and no usable From.
+  if (!email || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
+    console.warn("[inbound-email] no usable sender; not opening a ticket:", envelopeFrom);
+    return NextResponse.json({ ok: true, skipped: "no-sender" });
+  }
+  // Our own outbound mail landing back here would otherwise talk to itself.
+  if (email === CONTACT_TO.toLowerCase()) {
+    console.warn("[inbound-email] message from our own support address; ignoring");
+    return NextResponse.json({ ok: true, skipped: "self" });
+  }
+
+  let body = stripQuotedReply(text || htmlToText(html) || "");
+  if (!body) body = "(the email arrived with an empty body)";
+  if (body.length > 8000) body = body.slice(0, 8000);
+
+  const name = headerName.trim() || email.split("@")[0];
+  const cleanSubject = subject.trim().slice(0, 150) || null;
+
+  const ticket = await prisma.ticket.create({
+    data: {
+      name,
+      email,
+      // The address it was sent to, so support@ and info@ stay tellable apart
+      // in the admin list without a second column.
+      category: inboxCategory(input.recipients),
+      subject: cleanSubject,
+      messages: { create: { author: "CUSTOMER", body } },
+    },
+  });
+
+  const ref = ticket.id.slice(-8).toUpperCase();
+  const heading = cleanSubject ? `New ticket: ${cleanSubject}` : "New support ticket (by email)";
+
+  after(async () => {
+    const adminHtml = emailWrapper({
+      preheader: heading,
+      bodyHtml: `
+        <h1 style="font-size:20px;margin:0 0 4px;color:#13161c;">${escapeHtml(heading)}</h1>
+        <p style="margin:0 0 16px;color:#9ca3af;font-size:13px;">Ticket #${ref} &middot; arrived by email</p>
+        <p style="margin:0 0 16px;color:#13161c;"><strong>From:</strong> ${escapeHtml(name)} &lt;${escapeHtml(email)}&gt;</p>
+        <div style="white-space:pre-wrap;line-height:1.6;border-top:1px solid #e5e7eb;padding-top:16px;color:#374151;">${escapeHtml(body)}</div>
+        <p style="margin:20px 0 0;color:#9ca3af;font-size:12px;">Open the Tickets tab in the admin panel to reply.</p>
+      `,
+    });
+
+    // The same acknowledgement the contact form sends, so a customer who
+    // emailed in gets the same reply-to-this-and-it-threads behaviour as one
+    // who used the website form.
+    const customerHtml = emailWrapper({
+      preheader: "We received your message and opened a support ticket.",
+      bodyHtml: `
+        <h1 style="font-size:20px;margin:0 0 12px;color:#13161c;">Thanks, ${escapeHtml(name)} &mdash; we got your message</h1>
+        <p style="margin:0 0 16px;color:#4b5563;">We&rsquo;ve opened support ticket <strong>#${ref}</strong> and will reply to this address as soon as we can.</p>
+        <div style="white-space:pre-wrap;line-height:1.6;border-top:1px solid #e5e7eb;padding-top:16px;color:#374151;">${escapeHtml(body)}</div>
+      `,
+    });
+
+    await Promise.allSettled([
+      sendEmail({
+        to: CONTACT_TO,
+        subject: `${heading} (#${ref})`,
+        html: adminHtml,
+        text: `New support ticket #${ref} (by email)\nFrom: ${name} <${email}>\n\n${body}`,
+        replyTo: email,
+      }),
+      sendEmail({
+        to: email,
+        subject: `We received your message — Blitz.tips (#${ref})`,
+        html: customerHtml,
+        text: `Thanks, ${name} — we got your message.\nWe've opened support ticket #${ref} and will reply to ${email}.\n\nYour message:\n${body}`,
+        replyTo: ticketReplyAddress(),
+      }),
+      notifyAdmins({
+        kind: "ticket.opened",
+        title: `Support ticket #${ref} (by email)`,
+        details: [
+          ["From", `${name} <${email}>`],
+          ["Subject", cleanSubject ?? "—"],
+        ],
+        path: "/admin/tickets",
+      }),
+    ]);
+  });
+
+  return NextResponse.json({ ok: true, ticketId: ticket.id });
+}
+
+/** Which inbox it came to, so support@ and info@ stay distinguishable. */
+function inboxCategory(recipients: string[]): string {
+  const addrs = recipients.map((r) => parseEmailAddress(r));
+  if (addrs.some((a) => a.startsWith("info@"))) return "info@";
+  if (addrs.some((a) => a.startsWith("support@"))) return "support@";
+  return "email";
 }

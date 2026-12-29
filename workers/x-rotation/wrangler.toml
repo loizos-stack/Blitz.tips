@@ -1,0 +1,23 @@
+name = "blitz-x-rotation"
+main = "worker.mjs"
+compatibility_date = "2024-11-01"
+
+# Set the secret after the first deploy (it is NOT stored in this file):
+#   npx wrangler secret put CRON_SECRET   # must equal CRON_SECRET on the site
+
+[vars]
+SITE_URL = "https://blitz.tips"
+
+# UTC. Written for a US sports audience, so the small hours are left empty.
+#
+# Three a day. The site decides what each firing posts: the middle one is
+# always the leaderboard, and the outer two rotate through the other shapes so
+# the account does not run the same order every day. Changing the rotation is a
+# change in the site's cron route, never here — this Worker only knows when to
+# ask.
+[triggers]
+crons = [
+  "0 12 * * *", # 08:00 ET — rotating
+  "0 16 * * *", # 12:00 ET — leaderboard, always
+  "0 20 * * *", # 16:00 ET — rotating
+]
